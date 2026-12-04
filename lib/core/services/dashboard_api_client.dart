@@ -255,6 +255,15 @@ class DashboardApiClient extends ApiClient {
   /// `GET /api/profiles`. A gated gateway leaves them out of the unauthenticated
   /// status probe, so this is the only place to learn them after signing in.
   Future<List<String>> listProfiles() async {
+    return profilesFromDashboard(dashboard);
+  }
+
+  /// Reads the authenticated roster without taking ownership of the shared
+  /// dashboard client. Chat navigation uses this when a gateway rejects the
+  /// optional WebSocket `profiles.list` capability.
+  static Future<List<String>> profilesFromDashboard(
+    DashboardClient dashboard,
+  ) async {
     final res = await dashboard.apiRequest('GET', 'profiles');
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw DashboardRequestException(

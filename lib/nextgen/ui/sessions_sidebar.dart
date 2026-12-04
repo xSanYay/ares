@@ -11,6 +11,7 @@ import '../../core/models/session_search_hit.dart';
 import '../../core/services/session_search_projection.dart';
 import '../../core/services/session_search_preferences.dart';
 import '../../core/widgets/session_search_mode_menu.dart';
+import '../../core/widgets/hermes_profile_picker.dart';
 import '../../core/services/session_search_client.dart';
 import '../../core/services/dashboard_api_client.dart';
 import '../../core/utils/session_sources.dart';
@@ -195,7 +196,7 @@ class NgSessionsModel extends ChangeNotifier {
 
   /// Records the user saw [id] up to now (or its newest activity), clearing
   /// the gateway's shared unread mark too when it keeps one.
-  void markRead(String? id, {bool running = false}) {
+  void markRead(String? id, {bool running = false, bool sync = true}) {
     if (id == null || id.isEmpty) return;
     final i = sessions.indexWhere((s) => s.id == id);
     final row = i >= 0 ? sessions[i] : null;
@@ -206,7 +207,7 @@ class NgSessionsModel extends ChangeNotifier {
     seen.markLooked(id, activity > now ? activity : now, running: running);
     if (row != null && (row.unread || row.lastReadAt != null)) {
       sessions[i] = row.withReadState(unread: false, lastReadAt: now);
-      if (row.unread || (row.lastReadAt ?? 0) < activity) {
+      if (sync && (row.unread || (row.lastReadAt ?? 0) < activity)) {
         unawaited(
           scope.gateway.api
               .setSessionUnread(id, unread: false)
@@ -530,6 +531,8 @@ class NgSessionsSidebar extends StatefulWidget {
     required this.onOpen,
     required this.onNewChat,
     required this.onDestination,
+    this.onProfileSelected,
+    this.profileSwitchEnabled = false,
     this.docked = false,
   });
 
@@ -538,6 +541,9 @@ class NgSessionsSidebar extends StatefulWidget {
   final ValueChanged<Session> onOpen;
   final VoidCallback onNewChat;
   final ValueChanged<NgDestination> onDestination;
+  final Future<void> Function(HermesProfileChoices choices, String? profile)?
+  onProfileSelected;
+  final bool profileSwitchEnabled;
 
   /// When true the sidebar renders as a persistent docked pane (wide windows)
   /// rather than a modal [Drawer]. The search/filter/scroll state is identical
@@ -890,6 +896,31 @@ class NgSessionsSidebarState extends State<NgSessionsSidebar> {
                     padding: const EdgeInsets.fromLTRB(10, 4, 10, 12),
                     children: [
                       _tiles(c),
+                      if (widget.onProfileSelected != null &&
+                          scope.connection.singleLogin)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(8, 4, 8, 2),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  ngL.ng_agent,
+                                  style: NgType.caption.copyWith(
+                                    color: c.text3,
+                                  ),
+                                ),
+                              ),
+                              HermesProfilePickerButton(
+                                owner: scope.gateway.workspace,
+                                dashboard: scope.gateway.dashboard,
+                                route: scope.gateway.workspace.route(),
+                                currentProfile: scope.connection.gatewayProfile,
+                                enabled: widget.profileSwitchEnabled,
+                                onSelected: widget.onProfileSelected!,
+                              ),
+                            ],
+                          ),
+                        ),
                       const SizedBox(height: 8),
                       Row(
                         children: [

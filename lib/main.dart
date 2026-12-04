@@ -1874,16 +1874,34 @@ class HomeScreenState extends State<HomeScreen> {
     final initialQuickChat =
         widget.launchIntents?.takePendingQuickChat() == true &&
         sharedPayload == null;
+    final useAgentHome =
+        defaultTargetPlatform == TargetPlatform.android &&
+        conn.singleLogin &&
+        sharedPayload == null &&
+        !initialQuickChat;
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => WorkspaceScreen(
-          connection: conn,
-          turnApplicationController: widget.turnApplicationController,
-          initialSharedPayload: sharedPayload,
-          initialQuickChat: initialQuickChat,
-          sessionsRefreshInterval: const Duration(seconds: 10),
-        ),
+        builder: (context) => useAgentHome
+            ? NgLocalizationScope(
+                child: Theme(
+                  data: nextGenTheme(
+                    Theme.of(context).brightness,
+                    NextGenLook.instance,
+                  ),
+                  child: NextGenHome(
+                    connManager: widget.connManager,
+                    initialConnectionId: conn.id,
+                  ),
+                ),
+              )
+            : WorkspaceScreen(
+                connection: conn,
+                turnApplicationController: widget.turnApplicationController,
+                initialSharedPayload: sharedPayload,
+                initialQuickChat: initialQuickChat,
+                sessionsRefreshInterval: const Duration(seconds: 10),
+              ),
       ),
     );
   }

@@ -49,4 +49,48 @@ void main() {
       );
     },
   );
+  test('last-opened chat is scoped to the Hermes profile', () async {
+    SharedPreferences.setMockInitialValues({});
+    final p = await SharedPreferences.getInstance();
+    await NextGenPreferences.setLastSession(p, 'one', 'gateway-default');
+    await NextGenPreferences.setLastSession(
+      p,
+      'one',
+      'writer-chat',
+      profile: 'writer',
+    );
+    await NextGenPreferences.setLastSession(
+      p,
+      'one',
+      'explicit-default-chat',
+      profile: 'default',
+    );
+
+    expect(NextGenPreferences.launchSession(p, 'one'), 'gateway-default');
+    expect(
+      NextGenPreferences.launchSession(p, 'one', profile: 'writer'),
+      'writer-chat',
+    );
+    expect(
+      NextGenPreferences.launchSession(p, 'one', profile: 'default'),
+      'explicit-default-chat',
+    );
+  });
+  test('legacy last-chat state migrates only to the saved profile', () async {
+    SharedPreferences.setMockInitialValues({
+      '${NextGenPreferences.lastSessionKeyPrefix}one': 'legacy-chat',
+    });
+    final p = await SharedPreferences.getInstance();
+    await NextGenPreferences.migrateLegacyLastSession(
+      p,
+      'one',
+      profile: 'writer',
+    );
+
+    expect(
+      NextGenPreferences.launchSession(p, 'one', profile: 'writer'),
+      'legacy-chat',
+    );
+    expect(NextGenPreferences.launchSession(p, 'one'), isNull);
+  });
 }

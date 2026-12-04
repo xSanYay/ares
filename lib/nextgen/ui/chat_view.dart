@@ -117,6 +117,8 @@ class NgChatView extends StatefulWidget {
     required this.chat,
     this.onOpenSidebar,
     this.onClose,
+    this.agentsHeader,
+    this.onBackToAgents,
     this.sessions,
     this.loadSessions,
     this.onNewChat,
@@ -137,6 +139,8 @@ class NgChatView extends StatefulWidget {
   final NgChatController chat;
   final VoidCallback? onOpenSidebar;
   final VoidCallback? onClose;
+  final Widget? agentsHeader;
+  final VoidCallback? onBackToAgents;
 
   /// The sidebar's list, for a dot on its button while other chats are unread.
   final NgSessionsModel? sessions;
@@ -2369,7 +2373,8 @@ class _NgChatViewState extends State<NgChatView>
         // get one tools menu so the app bar never overflows.
         return LayoutBuilder(
           builder: (context, box) {
-            final compactTools = box.maxWidth < 480;
+            final compactTools =
+                widget.agentsHeader != null || box.maxWidth < 480;
             final radio = compactTools ? compactRadioTool(context) : null;
             return Scaffold(
               backgroundColor: c.background,
@@ -2377,7 +2382,10 @@ class _NgChatViewState extends State<NgChatView>
                 backgroundColor: c.background,
                 surfaceTintColor: Colors.transparent,
                 automaticallyImplyLeading: false,
-                leading: widget.onClose != null
+                centerTitle: widget.agentsHeader != null,
+                leading: widget.onBackToAgents != null
+                    ? BackButton(onPressed: widget.onBackToAgents)
+                    : widget.onClose != null
                     ? CloseButton(onPressed: widget.onClose)
                     : widget.onOpenSidebar == null
                     ? null
@@ -2408,50 +2416,56 @@ class _NgChatViewState extends State<NgChatView>
                         },
                       ),
                 titleSpacing: 0,
-                title: GestureDetector(
-                  onTap: chat.isNew ? null : _rename,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        chat.title.isEmpty ? ngL.ng_new_chat : chat.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: NgType.heading.copyWith(color: c.text),
+                title:
+                    widget.agentsHeader ??
+                    GestureDetector(
+                      onTap: chat.isNew ? null : _rename,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            chat.title.isEmpty ? ngL.ng_new_chat : chat.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: NgType.heading.copyWith(color: c.text),
+                          ),
+                          Text(
+                            _subtitle(state),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: NgType.caption.copyWith(
+                              color: state.isConnected ? c.text3 : c.warning,
+                            ),
+                          ),
+                        ],
                       ),
-                      Text(
-                        _subtitle(state),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: NgType.caption.copyWith(
-                          color: state.isConnected ? c.text3 : c.warning,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+                    ),
                 actions: [
-                  PresentationChrome(
-                    compact: compactTools,
-                    activity: chat.running
-                        ? PetActivity.working
-                        : _companionUnread
-                        ? PetActivity.completed
-                        : PetActivity.idle,
-                    unread: _companionUnread,
-                    onCompose: () {
-                      setState(() => _companionUnread = false);
-                      _focus.requestFocus();
-                    },
-                  ),
-                  if (chat.items.isNotEmpty)
+                  if (widget.agentsHeader == null)
+                    PresentationChrome(
+                      compact: compactTools,
+                      activity: chat.running
+                          ? PetActivity.working
+                          : _companionUnread
+                          ? PetActivity.completed
+                          : PetActivity.idle,
+                      unread: _companionUnread,
+                      onCompose: () {
+                        setState(() => _companionUnread = false);
+                        _focus.requestFocus();
+                      },
+                    ),
+                  if (widget.agentsHeader == null && chat.items.isNotEmpty)
                     IconButton(
                       tooltip:
                           context.sharedL10n.release_chat_find_in_transcript,
                       icon: const Icon(Icons.find_in_page_outlined),
                       onPressed: () => _reader.currentState?.open(),
                     ),
-                  if (fileId != null && fileOwner != null && !_showSessionFiles)
+                  if (widget.agentsHeader == null &&
+                      fileId != null &&
+                      fileOwner != null &&
+                      !_showSessionFiles)
                     IconButton(
                       tooltip: context
                           .sharedL10n
@@ -2525,8 +2539,32 @@ class _NgChatViewState extends State<NgChatView>
                       builder: (context, _) => PopupMenuButton<String>(
                         key: const ValueKey('chat-tools-menu'),
                         tooltip: context.sharedL10n.release_chat_more_tools,
-                        icon: const Icon(Icons.widgets_outlined),
+                        icon: Icon(
+                          widget.agentsHeader == null
+                              ? Icons.widgets_outlined
+                              : Icons.more_vert,
+                        ),
                         onSelected: (tool) async {
+                          if (tool == 'chats-sidebar') {
+                            widget.onOpenSidebar?.call();
+                            return;
+                          }
+                          if (tool == 'chat-find') {
+                            _reader.currentState?.open();
+                            return;
+                          }
+                          if (tool == 'chat-files') {
+                            setState(() => _showSessionFiles = true);
+                            return;
+                          }
+                          if (tool == 'chat-new') {
+                            widget.onNewChat?.call();
+                            return;
+                          }
+                          if (tool == 'chat-usage') {
+                            _showUsage();
+                            return;
+                          }
                           if (tool == 'app-command-palette') {
                             widget.onOpenCommandPalette?.call();
                             return;
@@ -2573,6 +2611,66 @@ class _NgChatViewState extends State<NgChatView>
                           if (tool == 'history') _openHistory(id);
                         },
                         itemBuilder: (_) => [
+                          if (widget.agentsHeader != null &&
+                              widget.onOpenSidebar != null)
+                            PopupMenuItem(
+                              value: 'chats-sidebar',
+                              child: ListTile(
+                                leading: const Icon(
+                                  Icons.view_sidebar_outlined,
+                                ),
+                                title: Text(ngL.ng_chats),
+                              ),
+                            ),
+                          if (widget.agentsHeader != null &&
+                              widget.onNewChat != null)
+                            PopupMenuItem(
+                              value: 'chat-new',
+                              child: ListTile(
+                                leading: const Icon(Icons.edit_square),
+                                title: Text(ngL.ng_new_chat),
+                              ),
+                            ),
+                          if (widget.agentsHeader != null &&
+                              chat.items.isNotEmpty)
+                            PopupMenuItem(
+                              value: 'chat-find',
+                              child: ListTile(
+                                leading: const Icon(
+                                  Icons.find_in_page_outlined,
+                                ),
+                                title: Text(
+                                  context
+                                      .sharedL10n
+                                      .release_chat_find_in_transcript,
+                                ),
+                              ),
+                            ),
+                          if (widget.agentsHeader != null &&
+                              fileId != null &&
+                              fileOwner != null &&
+                              !_showSessionFiles)
+                            PopupMenuItem(
+                              value: 'chat-files',
+                              child: ListTile(
+                                leading: const Icon(
+                                  Icons.account_tree_outlined,
+                                ),
+                                title: Text(
+                                  context
+                                      .sharedL10n
+                                      .release_core_session_files_view_session_files,
+                                ),
+                              ),
+                            ),
+                          if (widget.agentsHeader != null && chat.usage != null)
+                            PopupMenuItem(
+                              value: 'chat-usage',
+                              child: ListTile(
+                                leading: const Icon(Icons.data_usage),
+                                title: Text(ngL.ng_usage),
+                              ),
+                            ),
                           if (widget.onOpenCommandPalette != null)
                             PopupMenuItem(
                               value: 'app-command-palette',
@@ -2632,13 +2730,13 @@ class _NgChatViewState extends State<NgChatView>
                         ],
                       ),
                     ),
-                  if (chat.usage != null)
+                  if (widget.agentsHeader == null && chat.usage != null)
                     IconButton(
                       tooltip: ngL.ng_usage,
                       icon: const Icon(Icons.data_usage),
                       onPressed: _showUsage,
                     ),
-                  if (widget.onNewChat != null)
+                  if (widget.agentsHeader == null && widget.onNewChat != null)
                     IconButton(
                       tooltip: ngL.ng_new_chat,
                       icon: const Icon(Icons.edit_square),
@@ -3267,6 +3365,7 @@ class _NgChatViewState extends State<NgChatView>
     return switch (item) {
       NgUserItem() => _UserBubble(
         item: item,
+        referenceMode: widget.agentsHeader != null,
         files: _filesClient,
         filesIdentity: (NgScope.of(context).gateway, chat.storedId),
         onRetry: i == lastUserIndex && !chat.running && !item.recoverInComposer
@@ -3279,44 +3378,7 @@ class _NgChatViewState extends State<NgChatView>
             ? () => unawaited(_restoreTurn(item))
             : null,
       ),
-      NgAssistantItem() => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _AssistantBlock(
-            item: item,
-            files: _filesClient,
-            filesIdentity: (NgScope.of(context).gateway, chat.storedId),
-            last: i == items.length - 1,
-            onRetry: i == items.length - 1 && !chat.running
-                ? () => unawaited(_retry())
-                : null,
-            readAloud: _readAloud,
-            readHtml: _readWidgetHtml,
-            onIntent: _deliverWidgetIntent,
-          ),
-          if (!item.open &&
-              _latestAssistant(items, item) &&
-              chat.storedId != null &&
-              identical(chat.gateway, NgScope.of(context).gateway))
-            TurnChangedFilesCard(
-              files: changedFilesFromToolParts([
-                for (final tool in item.tools)
-                  (
-                    name: tool.name,
-                    args: tool.input,
-                    result: tool.output,
-                    failed: tool.failed,
-                    running: tool.running,
-                  ),
-              ]),
-              onOpen: (file) => setState(() {
-                _showSessionFiles = true;
-                _openGit = true;
-                _gitFocus = file.path;
-              }),
-            ),
-        ],
-      ),
+      NgAssistantItem() => _assistantRow(c, item, i, items),
       NgSystemItem() => _SystemCard(item: item),
       NgCommandItem() => _CommandCard(item: item),
       NgNoticeItem() => Padding(
@@ -3337,6 +3399,79 @@ class _NgChatViewState extends State<NgChatView>
         ),
       ),
     };
+  }
+
+  Widget _assistantRow(
+    NgColors c,
+    NgAssistantItem item,
+    int index,
+    List<NgItem> items,
+  ) {
+    final referenceMode = widget.agentsHeader != null;
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _AssistantBlock(
+          item: item,
+          files: _filesClient,
+          filesIdentity: (NgScope.of(context).gateway, chat.storedId),
+          last: index == items.length - 1,
+          onRetry: index == items.length - 1 && !chat.running
+              ? () => unawaited(_retry())
+              : null,
+          readAloud: _readAloud,
+          readHtml: _readWidgetHtml,
+          onIntent: _deliverWidgetIntent,
+          showTimestamp: !referenceMode,
+        ),
+        if (referenceMode && item.time != null)
+          Padding(
+            padding: const EdgeInsets.only(left: 12, right: 12, bottom: 8),
+            child: Text(
+              ngStamp(context, item.time!),
+              key: ValueKey('ng-agent-reply-time-${item.key}'),
+              style: NgType.caption.copyWith(color: c.textMuted),
+            ),
+          ),
+        if (!item.open &&
+            _latestAssistant(items, item) &&
+            chat.storedId != null &&
+            identical(chat.gateway, NgScope.of(context).gateway))
+          TurnChangedFilesCard(
+            files: changedFilesFromToolParts([
+              for (final tool in item.tools)
+                (
+                  name: tool.name,
+                  args: tool.input,
+                  result: tool.output,
+                  failed: tool.failed,
+                  running: tool.running,
+                ),
+            ]),
+            onOpen: (file) => setState(() {
+              _showSessionFiles = true;
+              _openGit = true;
+              _gitFocus = file.path;
+            }),
+          ),
+      ],
+    );
+
+    if (!referenceMode) return content;
+    return Padding(
+      padding: const EdgeInsets.only(right: 40),
+      child: FractionallySizedBox(
+        widthFactor: 0.96,
+        alignment: Alignment.centerLeft,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: c.surface2,
+            borderRadius: BorderRadius.circular(NgRadii.lg),
+          ),
+          child: content,
+        ),
+      ),
+    );
   }
 
   Widget _statusLine(NgColors c) {
@@ -3994,6 +4129,7 @@ class _CommandCardState extends State<_CommandCard> {
 class _UserBubble extends StatelessWidget {
   const _UserBubble({
     required this.item,
+    this.referenceMode = false,
     required this.files,
     required this.filesIdentity,
     this.onRetry,
@@ -4001,6 +4137,7 @@ class _UserBubble extends StatelessWidget {
     this.onRestore,
   });
   final NgUserItem item;
+  final bool referenceMode;
   final RemoteFilesDataSource Function() files;
   final Object filesIdentity;
   final VoidCallback? onRetry;
@@ -4013,7 +4150,11 @@ class _UserBubble extends StatelessWidget {
     return transcriptDirection(
       context,
       Padding(
-        padding: const EdgeInsets.only(top: 14, bottom: 4, left: 48),
+        padding: EdgeInsets.only(
+          top: 14,
+          bottom: 4,
+          left: referenceMode ? 56 : 48,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
@@ -4299,6 +4440,7 @@ class _AssistantBlock extends StatefulWidget {
     this.readHtml,
     this.onIntent,
     this.onRetry,
+    this.showTimestamp = true,
   });
   final WidgetHtmlReader? readHtml;
   final Future<void> Function(String prompt)? onIntent;
@@ -4309,6 +4451,7 @@ class _AssistantBlock extends StatefulWidget {
   final Object filesIdentity;
   final bool last;
   final VoidCallback? onRetry;
+  final bool showTimestamp;
 
   /// Shared transcript playback: this reply's row shows Stop while it reads.
   final NgReadAloud readAloud;
@@ -4645,7 +4788,7 @@ class _AssistantBlockState extends State<_AssistantBlock> {
                           style: NgType.caption.copyWith(color: c.textMuted),
                         ),
                       ),
-                    if (item.time != null)
+                    if (widget.showTimestamp && item.time != null)
                       Padding(
                         padding: const EdgeInsets.only(left: 6),
                         child: Text(

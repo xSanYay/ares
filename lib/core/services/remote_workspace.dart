@@ -113,6 +113,8 @@ final class RemoteWorkspaceOwner {
   bool _closed;
 
   WorkspacePane pane() => WorkspacePane._(this);
+  bool get isCurrent =>
+      !_closed && ConnectionMutationBarrier.isCurrent(connectionId, _account);
   final Object _issuer = Object();
   final _targetObservers = <void Function()>{};
   WorkspaceRoute route({String? storedSessionId}) => (

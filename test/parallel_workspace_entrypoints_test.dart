@@ -68,7 +68,11 @@ Future<void> _open(
   required bool wide,
 }) async {
   if (nextGen && !wide) {
-    await tester.tap(find.byKey(const ValueKey('ng-sidebar-button')));
+    await tester.tap(find.text('Open a chat'));
+    await _frames(tester);
+    await tester.tap(find.byKey(const ValueKey('chat-tools-menu')));
+    await _frames(tester);
+    await tester.tap(find.text('Chats').last);
     await _frames(tester);
   }
   final more = find.text('More').last;

@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/services/connection_manager.dart';
+import '../../core/widgets/hermes_profile_picker.dart';
 import '../data/nextgen_gateway.dart';
 
 class NgScope extends InheritedWidget {
@@ -13,6 +14,9 @@ class NgScope extends InheritedWidget {
     required this.gateway,
     required this.connections,
     required this.switchTo,
+    this.switchProfile,
+    this.openAgent,
+    this.switchOverviewGateway,
     required this.addGateway,
     required this.signOut,
     required this.reload,
@@ -26,6 +30,14 @@ class NgScope extends InheritedWidget {
 
   /// Switches NextGen to another saved gateway.
   final Future<void> Function(String connectionId) switchTo;
+
+  /// Switches the same signed-in gateway to a discovered Hermes profile.
+  final Future<void> Function(HermesProfileChoices choices, String? profile)?
+  switchProfile;
+
+  final Future<void> Function(HermesProfileChoices, String?, String?)?
+  openAgent;
+  final Future<void> Function(String)? switchOverviewGateway;
 
   /// Opens the connect flow to add a gateway.
   final Future<void> Function() addGateway;

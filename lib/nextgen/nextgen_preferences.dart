@@ -216,19 +216,55 @@ abstract final class NextGenPreferences {
     SharedPreferences prefs,
     String connectionId, {
     String? requested,
+    String? profile,
   }) =>
       requested ??
-      (reopenLastChat(prefs) ? lastSession(prefs, connectionId) : null);
+      (reopenLastChat(prefs)
+          ? lastSession(prefs, connectionId, profile: profile)
+          : null);
 
-  /// The chat NextGen last had open on [connectionId], reopened on launch.
-  static String? lastSession(SharedPreferences prefs, String connectionId) =>
-      prefs.getString('$lastSessionKeyPrefix$connectionId');
+  /// The chat NextGen last had open for this connection/profile, reopened on
+  /// launch. Null (the gateway server default) has its own profile key.
+  static String? lastSession(
+    SharedPreferences prefs,
+    String connectionId, {
+    String? profile,
+  }) => prefs.getString(_lastSessionKey(connectionId, profile));
 
   static Future<void> setLastSession(
     SharedPreferences prefs,
     String connectionId,
-    String? sessionId,
-  ) => sessionId == null
-      ? prefs.remove('$lastSessionKeyPrefix$connectionId')
-      : prefs.setString('$lastSessionKeyPrefix$connectionId', sessionId);
+    String? sessionId, {
+    String? profile,
+  }) {
+    final key = _lastSessionKey(connectionId, profile);
+    return sessionId == null
+        ? prefs.remove(key)
+        : prefs.setString(key, sessionId);
+  }
+
+  /// Moves the pre-profile last-session value into the saved profile's key.
+  /// After migration no profile can inherit another profile's last chat.
+  static Future<void> migrateLegacyLastSession(
+    SharedPreferences prefs,
+    String connectionId, {
+    String? profile,
+  }) async {
+    final legacyKey = '$lastSessionKeyPrefix$connectionId';
+    if (!prefs.containsKey(legacyKey)) return;
+    final profileKey = _lastSessionKey(connectionId, profile);
+    if (!prefs.containsKey(profileKey)) {
+      final legacy = prefs.getString(legacyKey);
+      if (legacy != null) await prefs.setString(profileKey, legacy);
+    }
+    await prefs.remove(legacyKey);
+  }
+
+  static String _lastSessionKey(String connectionId, String? profile) {
+    final selected = profile?.trim();
+    final profileKey = selected == null || selected.isEmpty
+        ? '__server_default__'
+        : selected;
+    return '$lastSessionKeyPrefix$connectionId.profile.$profileKey';
+  }
 }

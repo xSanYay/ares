@@ -62,6 +62,7 @@ import '../widgets/activity_pane.dart';
 import '../widgets/cron_upcoming_pane.dart';
 import '../widgets/crons_pane.dart';
 import '../widgets/hermes_components.dart';
+import '../widgets/hermes_profile_picker.dart';
 import '../widgets/hermes_shell.dart';
 import '../widgets/more_pane.dart';
 import 'classic_parallel_workspace.dart';
@@ -2776,8 +2777,40 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     );
   }
 
+  Future<void> _switchHermesProfile(
+    HermesProfileChoices choices,
+    String? profile,
+  ) async {
+    if (!mounted ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        _turnController.hasActiveTurn ||
+        !choices.isCurrent ||
+        !identical(choices.owner, _ownedGateway?.workspace) ||
+        profile == widget.connection.gatewayProfile) {
+      return;
+    }
+
+    final connection = widget.connection.copyWith(
+      gatewayProfile: profile,
+      clearGatewayProfile: profile == null,
+    );
+    unawaited(
+      Navigator.of(context).pushReplacement<void, void>(
+        MaterialPageRoute<void>(
+          builder: (_) => WorkspaceScreen(
+            connection: connection,
+            turnApplicationController: widget.turnApplicationController,
+            sessionsRefreshInterval: widget.sessionsRefreshInterval,
+            onOpenDashboard: widget.onOpenDashboard,
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildHome(BuildContext context, VoidCallback openParallel) {
     final tokens = HermesTokens.of(context);
+    final gateway = _ownedGateway;
     return Scaffold(
       // The nested HermesShell owns keyboard resizing and the bottom navigation.
       resizeToAvoidBottomInset: false,
@@ -2794,6 +2827,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             icon: const Icon(Icons.keyboard_command_key),
           ),
           if (_destination == HermesDestination.chats) ...[
+            if (widget.connection.singleLogin && gateway != null)
+              HermesProfilePickerButton(
+                owner: gateway.workspace,
+                dashboard: gateway.dashboard,
+                route: gateway.workspace.route(),
+                currentProfile: widget.connection.gatewayProfile,
+                compact: true,
+                enabled: !_turnController.hasActiveTurn,
+                onSelected: _switchHermesProfile,
+              ),
             IconButton(
               tooltip: _inboxActionCount == 0
                   ? context.l10n.open_inbox
