@@ -8,6 +8,7 @@ class AndroidLaunchIntentService {
 
   final MethodChannel _channel;
   final ValueNotifier<bool> pendingQuickChat = ValueNotifier(false);
+  final ValueNotifier<DateTime?> pendingVolumeVoice = ValueNotifier(null);
   bool _initialized = false;
 
   AndroidLaunchIntentService({MethodChannel? channel})
@@ -33,6 +34,27 @@ class AndroidLaunchIntentService {
 
   void _publish(String? action) {
     if (action == _quickChatAction) pendingQuickChat.value = true;
+    if (action == 'volumeVoice') pendingVolumeVoice.value = DateTime.now();
+  }
+
+  static Future<bool> openAccessibilitySettings() async {
+    try {
+      return await const MethodChannel(
+            channelName,
+          ).invokeMethod<bool>('openAccessibilitySettings') ??
+          false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  bool takePendingVolumeVoice() {
+    final pending = pendingVolumeVoice.value;
+    if (pending == null) return false;
+    pendingVolumeVoice.value = null;
+    return DateTime.now().difference(pending) < const Duration(seconds: 20);
   }
 
   bool takePendingQuickChat() {
@@ -44,5 +66,6 @@ class AndroidLaunchIntentService {
   void dispose() {
     _channel.setMethodCallHandler(null);
     pendingQuickChat.dispose();
+    pendingVolumeVoice.dispose();
   }
 }

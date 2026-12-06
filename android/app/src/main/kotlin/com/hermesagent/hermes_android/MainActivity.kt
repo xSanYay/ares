@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -143,6 +144,12 @@ class MainActivity : FlutterActivity() {
                         initialLaunchAction = null
                         result.success(pending)
                     }
+                    "openAccessibilitySettings" -> {
+                        val opened = runCatching {
+                            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        }.isSuccess
+                        result.success(opened)
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -247,7 +254,9 @@ class MainActivity : FlutterActivity() {
             return
         }
         launchActionFor(intent)?.let { action ->
-            launchChannel?.invokeMethod("launchAction", action)
+            val channel = launchChannel
+            if (channel == null) initialLaunchAction = action
+            else channel.invokeMethod("launchAction", action)
             return
         }
         if (!isShareIntent(intent)) return
@@ -268,8 +277,11 @@ class MainActivity : FlutterActivity() {
         return link
     }
 
-    private fun launchActionFor(intent: Intent?): String? =
-        if (intent?.action == quickChatAction) "quickChat" else null
+    private fun launchActionFor(intent: Intent?): String? = when {
+        intent?.action == quickChatAction -> "quickChat"
+        HermesVolumeShortcutService.consumeLaunch(intent) -> "volumeVoice"
+        else -> null
+    }
 
     private fun isShareIntent(intent: Intent?): Boolean =
         intent?.action == Intent.ACTION_SEND || intent?.action == Intent.ACTION_SEND_MULTIPLE

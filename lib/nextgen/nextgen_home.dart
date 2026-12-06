@@ -3,6 +3,7 @@
 // hosts NextGen's own navigator so every screen sees [NgScope].
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 
 import '../core/services/android_share_intent_service.dart';
@@ -47,6 +48,7 @@ class _NextGenHomeState extends State<NextGenHome> {
   final Map<String, ({SavedConnection baseline, String? profile})>
   _profileOverrides = {};
   NextGenGateway? _gateway;
+  final _parkedProfiles = <String?, NextGenGateway>{};
   String? _loadError;
 
   bool _coldStart = true;
@@ -129,7 +131,15 @@ class _NextGenHomeState extends State<NextGenHome> {
     nextGenOpenRequest.removeListener(_onOpenRequest);
     nextGenConnectionRequest.removeListener(_onConnectionRequest);
     _gateway?.dispose();
+    _disposeParkedProfiles();
     super.dispose();
+  }
+
+  void _disposeParkedProfiles() {
+    for (final gateway in _parkedProfiles.values) {
+      gateway.dispose();
+    }
+    _parkedProfiles.clear();
   }
 
   Future<void> _reload({String? select, bool force = false}) async {
@@ -207,10 +217,12 @@ class _NextGenHomeState extends State<NextGenHome> {
     SavedConnection? connection, {
     bool force = false,
     bool remember = true,
+    bool retainProfile = false,
   }) {
     final current = _gateway;
     if (connection == null) {
       current?.dispose();
+      _disposeParkedProfiles();
       _startedOnPrimary = false;
       setState(() => _gateway = null);
       unawaited(
@@ -233,16 +245,32 @@ class _NextGenHomeState extends State<NextGenHome> {
         _sameAccess(current.connection, connection)) {
       return;
     }
+    final parkCurrent =
+        retainProfile &&
+        !force &&
+        current != null &&
+        current.connection.id == connection.id &&
+        _sameAccessExceptProfile(current.connection, connection);
+    NextGenGateway? reused;
+    if (parkCurrent) {
+      reused = _parkedProfiles.remove(connection.gatewayProfile);
+      current.setProfileVisible(false);
+      _parkedProfiles[current.profile] = current;
+    } else {
+      _disposeParkedProfiles();
+    }
     final next =
-        (widget.testGatewayFactory?.call(connection) ??
+        reused ??
+        ((widget.testGatewayFactory?.call(connection) ??
               NextGenGateway(connection))
-          ..start();
+          ..start());
+    next.setProfileVisible(true);
     setState(() {
       _gateway = next;
       // A different gateway starts from a fresh navigator and chat.
       _navigator = GlobalKey<NavigatorState>();
     });
-    current?.dispose();
+    if (!parkCurrent) current?.dispose();
   }
 
   static bool _sameAccess(SavedConnection a, SavedConnection b) =>
@@ -259,6 +287,8 @@ class _NextGenHomeState extends State<NextGenHome> {
       a.desktopGatewayUrl == b.desktopGatewayUrl &&
       a.dashboardUsername == b.dashboardUsername &&
       a.dashboardPassword == b.dashboardPassword &&
+      a.deploymentToken == b.deploymentToken &&
+      mapEquals(a.customHeaders, b.customHeaders) &&
       a.gatewayProfile == b.gatewayProfile &&
       a.signInMethod == b.signInMethod;
 
@@ -338,6 +368,7 @@ class _NextGenHomeState extends State<NextGenHome> {
     _use(
       connection,
       force: openAgent && profile == current.connection.gatewayProfile,
+      retainProfile: true,
     );
   }
 

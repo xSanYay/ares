@@ -3,6 +3,42 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../data/agent_avatar_store.dart';
+import '../nextgen_preferences.dart';
+
+class AgentUnreadRing extends StatelessWidget {
+  const AgentUnreadRing({super.key, required this.style, required this.child});
+
+  final NgProfileUnreadGlow style;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (style == NgProfileUnreadGlow.off) return child;
+    final accent = Theme.of(context).colorScheme.primary;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        boxShadow: style == NgProfileUnreadGlow.soft
+            ? [
+                BoxShadow(
+                  color: accent.withValues(alpha: 0.23),
+                  blurRadius: 9,
+                  spreadRadius: 1,
+                ),
+              ]
+            : null,
+      ),
+      child: DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(color: accent.withValues(alpha: 0.62), width: 2),
+        ),
+        child: child,
+      ),
+    );
+  }
+}
 
 /// Converts gateway profile identifiers into short, readable display names.
 String humanizeAgentProfile(String profile) {
@@ -100,34 +136,21 @@ class _AgentProfileAvatarState extends State<AgentProfileAvatar> {
                 errorBuilder: (_, _, _) =>
                     _placeholder(context, widget.profile, diameter),
               );
-        final avatar = Stack(
-          clipBehavior: Clip.none,
-          children: [
-            Container(
-              width: diameter,
-              height: diameter,
-              decoration: const BoxDecoration(shape: BoxShape.circle),
-              clipBehavior: Clip.antiAlias,
-              child: image,
-            ),
-            if (widget.unread)
-              Positioned(
-                top: 1,
-                right: 1,
-                child: Container(
-                  width: diameter * 0.19,
-                  height: diameter * 0.19,
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.error,
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: Theme.of(context).colorScheme.surface,
-                      width: 2,
-                    ),
-                  ),
-                ),
-              ),
-          ],
+        final avatar = ListenableBuilder(
+          listenable: NextGenLook.instance,
+          builder: (context, child) => AgentUnreadRing(
+            style: widget.unread
+                ? NextGenLook.instance.profileUnreadGlow
+                : NgProfileUnreadGlow.off,
+            child: child!,
+          ),
+          child: Container(
+            width: diameter,
+            height: diameter,
+            decoration: const BoxDecoration(shape: BoxShape.circle),
+            clipBehavior: Clip.antiAlias,
+            child: image,
+          ),
         );
         return Semantics(
           image: true,
@@ -158,7 +181,7 @@ class _AgentProfileAvatarState extends State<AgentProfileAvatar> {
       );
 }
 
-/// Selectable, borderless profile tiles with a two-column phone layout.
+/// Selectable, borderless profile tiles with a compact phone layout.
 /// Tap to open a profile; long-press for explicit avatar change/reset actions.
 class AgentProfileGrid extends StatelessWidget {
   const AgentProfileGrid({
@@ -185,15 +208,27 @@ class AgentProfileGrid extends StatelessWidget {
           ? 3
           : 2;
       final tileWidth = (constraints.maxWidth - (columns - 1) * 16) / columns;
-      final avatarSize = (tileWidth * 0.72).clamp(88.0, 144.0).toDouble();
+      final rows = (profiles.length / columns).ceil();
+      final labelSpace = MediaQuery.textScalerOf(context).scale(26) + 24;
+      final availablePerRow = rows > 0
+          ? (constraints.maxHeight - (rows - 1) * 12) / rows
+          : constraints.maxHeight;
+      final fits = rows <= 3 && availablePerRow >= 56 + labelSpace;
+      final avatarSize = (tileWidth * 0.72).clamp(56.0, 144.0).toDouble();
+      final tileHeight = fits
+          ? (avatarSize + labelSpace)
+                .clamp(56 + labelSpace, availablePerRow)
+                .toDouble()
+          : avatarSize + labelSpace;
+      final diameter = tileHeight - labelSpace;
       return GridView.builder(
         shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
+        physics: fits ? const NeverScrollableScrollPhysics() : null,
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
           crossAxisCount: columns,
           crossAxisSpacing: 16,
           mainAxisSpacing: 12,
-          mainAxisExtent: avatarSize + 56,
+          mainAxisExtent: tileHeight,
         ),
         itemCount: profiles.length,
         itemBuilder: (context, index) {
@@ -216,7 +251,7 @@ class AgentProfileGrid extends StatelessWidget {
                   AgentProfileAvatar(
                     store: store,
                     profile: profile,
-                    size: avatarSize,
+                    size: diameter,
                     unread: unreadProfiles.contains(profile),
                   ),
                   const SizedBox(height: 10),

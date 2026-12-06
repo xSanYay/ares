@@ -41,8 +41,12 @@ void main() {
           final data = switch (request.url.path) {
             '/api/profiles' => {
               'profiles': [
+                {'name': 'default'},
                 {'name': 'devsan'},
+                {'name': 'finance-advisor'},
                 {'name': 'journal'},
+                {'name': 'learning'},
+                {'name': 'personal'},
               ],
             },
             '/api/sessions' => {
@@ -113,10 +117,18 @@ void main() {
     expect(find.text('Profiles'), findsOneWidget);
     expect(find.text('Messages'), findsOneWidget);
     expect(find.text('New chat'), findsNothing);
+    final drawerTitle = find.text('Messages');
+    final collapsedTitle = tester.getCenter(drawerTitle);
+    final profilePosition = tester.getCenter(find.text('DevSan'));
+    expect(collapsedTitle.dx, closeTo(393 / 2, 1));
+    expect(collapsedTitle.dy, greaterThan(802));
+    expect(tester.getBottomLeft(find.text('Personal')).dy, lessThan(790));
     await tester.tap(find.text('DevSan'));
     expect(opened, [('devsan', null)]);
-    await tester.drag(find.text('Messages'), const Offset(0, -280));
+    await tester.drag(drawerTitle, const Offset(0, -280));
     await tester.pumpAndSettle();
+    expect(tester.getCenter(drawerTitle).dy, lessThan(collapsedTitle.dy - 250));
+    expect(tester.getCenter(find.text('DevSan')), profilePosition);
     await tester.tap(find.text('Unseen journal'));
     expect(opened, [('devsan', null), ('journal', 'unseen-session')]);
     await tester.pumpWidget(const SizedBox.shrink());

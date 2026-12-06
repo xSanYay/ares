@@ -4,8 +4,11 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 
 import '../../core/parked_automotive.dart';
+import '../../core/services/android_launch_intent_service.dart';
 import '../../core/models/connection.dart';
 import '../../core/screens/model_picker_settings_screen.dart';
 import '../../core/screens/settings_screen.dart';
@@ -22,6 +25,8 @@ import '../../core/widgets/voice_live_controls.dart';
 import '../nextgen_preferences.dart';
 import '../theme/nextgen_theme.dart';
 import 'models_page.dart';
+import 'agent_profile_grid.dart';
+import 'composer_layout.dart';
 import 'nextgen_scope.dart';
 import 'widgets.dart';
 import '../nextgen_l10n.dart';
@@ -243,6 +248,92 @@ class _NgSettingsPageState extends State<NgSettingsPage> {
               ),
             ),
             SettingsItem(
+              id: 'ng.profile-unread-glow',
+              category: SettingsCategory.appearance,
+              scope: SettingsScope.nextgen,
+              title: (_) => 'Unread profile glow',
+              builder: (_) => ListenableBuilder(
+                listenable: look,
+                builder: (context, _) => NgCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      NgSectionLabel('Unread profile glow'),
+                      const SizedBox(height: 12),
+                      Center(
+                        child: Semantics(
+                          label: 'Unread profile preview',
+                          child: AgentUnreadRing(
+                            style: look.profileUnreadGlow,
+                            child: const CircleAvatar(
+                              radius: 32,
+                              child: Icon(Icons.person_outline, size: 28),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          for (final style in NgProfileUnreadGlow.values)
+                            ChoiceChip(
+                              label: Text(switch (style) {
+                                NgProfileUnreadGlow.off => 'Off',
+                                NgProfileUnreadGlow.ring => 'Ring only',
+                                NgProfileUnreadGlow.soft => 'Soft glow',
+                              }),
+                              selected: look.profileUnreadGlow == style,
+                              onSelected: (_) => unawaited(
+                                NextGenPreferences.setProfileUnreadGlow(
+                                  scope.prefs,
+                                  style,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            SettingsItem(
+              id: 'ng.chat.composer-layout',
+              category: SettingsCategory.chat,
+              scope: SettingsScope.nextgen,
+              title: (_) => 'Composer layout',
+              builder: (_) => ListenableBuilder(
+                listenable: look,
+                builder: (context, _) => NgCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      NgSectionLabel('Composer layout'),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          for (final layout in NgComposerLayout.values)
+                            ChoiceChip(
+                              label: Text(layout.label),
+                              selected: look.composerLayout == layout,
+                              onSelected: (_) => unawaited(
+                                NextGenPreferences.setComposerLayout(
+                                  scope.prefs,
+                                  layout,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      NgComposerLayoutPreview(layout: look.composerLayout),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            SettingsItem(
               id: 'ng.chat.reopen',
               category: SettingsCategory.chat,
               scope: SettingsScope.nextgen,
@@ -283,6 +374,26 @@ class _NgSettingsPageState extends State<NgSettingsPage> {
                       GatewayWakeSettingsPanel(
                         controller: scope.gateway.wakeWord,
                       ),
+                      if (!kIsWeb &&
+                          defaultTargetPlatform == TargetPlatform.android)
+                        ListTile(
+                          leading: const Icon(Icons.volume_down_outlined),
+                          title: const Text('Triple Volume Down'),
+                          subtitle: const Text(
+                            'Enable Hermes volume shortcut in Android Accessibility. '
+                            'Then press Volume Down three times while the phone is unlocked.',
+                          ),
+                          onTap: () async {
+                            final opened =
+                                await AndroidLaunchIntentService.openAccessibilitySettings();
+                            if (!opened && context.mounted) {
+                              ngToast(
+                                context,
+                                'Could not open Android Accessibility settings.',
+                              );
+                            }
+                          },
+                        ),
                     ],
                   ),
                 ),

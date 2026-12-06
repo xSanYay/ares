@@ -146,6 +146,9 @@ class NextGenGateway extends ChangeNotifier {
         transport: GatewayWakeTransport.fromNextGen(this),
       );
 
+  /// A parked profile keeps its chat socket while releasing wake-word capture.
+  void setProfileVisible(bool visible) => _wakeWord?.setAppForeground(visible);
+
   @visibleForTesting
   set debugWakeWord(GatewayWakeWordController? controller) {
     _wakeWord?.dispose();

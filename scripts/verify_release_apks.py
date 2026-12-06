@@ -219,9 +219,9 @@ def verify_badging(output: str, abi: str, version_name: str, version_code: int) 
         raise ValueError(f"APK ABI must be exactly {abi!r}; found {native_lines!r}")
 
 
-def verify_signer(output: str) -> None:
+def verify_signer(output: str, expected_digest: str = PRODUCTION_CERT_SHA256) -> None:
     error = (
-        "APK signer must be the single pinned production SHA-256 certificate"
+        "APK signer must match the single expected SHA-256 certificate"
     )
     # These are the two observed current-signer record formats. Do not search
     # arbitrary certificate/public-key/source-stamp text for the pinned digest.
@@ -264,7 +264,7 @@ def verify_signer(output: str) -> None:
         # Count records, not unique digests: duplicate identical signers are
         # ambiguous too, including a second DN without its SHA-256 line.
         records[field] = value
-    if records.get("certificate SHA-256 digest", "").lower() != PRODUCTION_CERT_SHA256:
+    if records.get("certificate SHA-256 digest", "").lower() != expected_digest:
         raise ValueError(error)
 
 

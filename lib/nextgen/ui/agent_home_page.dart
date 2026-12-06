@@ -38,9 +38,14 @@ Future<HermesProfileChoices?> _readProfiles(NextGenGateway gateway) async {
 }
 
 class NgAgentHomePage extends StatefulWidget {
-  const NgAgentHomePage({super.key, required this.onOpenAgent});
+  const NgAgentHomePage({
+    super.key,
+    required this.onOpenAgent,
+    this.onOpenSettings,
+  });
 
   final OpenHermesAgent onOpenAgent;
+  final VoidCallback? onOpenSettings;
 
   @override
   State<NgAgentHomePage> createState() => _NgAgentHomePageState();
@@ -198,6 +203,12 @@ class _NgAgentHomePageState extends State<NgAgentHomePage>
         centerTitle: true,
         title: const NgBrandWordmark(size: 21),
         actions: [
+          if (widget.onOpenSettings != null)
+            IconButton(
+              tooltip: ngL.ng_settings,
+              onPressed: widget.onOpenSettings,
+              icon: const Icon(Icons.settings_outlined),
+            ),
           IconButton(
             tooltip: ngL.refresh,
             onPressed: _loading ? null : _refresh,
@@ -210,68 +221,75 @@ class _NgAgentHomePageState extends State<NgAgentHomePage>
         child: Stack(
           children: [
             Positioned.fill(
-              bottom: 115,
-              child: ListView(
+              bottom: AgentMessagesPanel.collapsedHeight + 4,
+              child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          ngL.ng_profiles,
-                          style: Theme.of(context).textTheme.headlineSmall,
-                        ),
-                      ),
-                      Flexible(
-                        child: PopupMenuButton<String>(
-                          tooltip: ngL.ng_gateways,
-                          initialValue: scope.connection.id,
-                          onSelected: (id) => unawaited(
-                            scope.switchOverviewGateway?.call(id) ??
-                                scope.switchTo(id),
-                          ),
-                          itemBuilder: (_) => [
-                            for (final connection in scope.connections)
-                              PopupMenuItem(
-                                value: connection.id,
-                                child: Text(connection.label),
-                              ),
-                          ],
-                          child: _AgentMenuLabel(label: scope.connection.label),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  if (profiles.isNotEmpty)
-                    AgentProfileGrid(
-                      store: _avatars,
-                      profiles: profiles,
-                      active: scope.connection.gatewayProfile,
-                      unreadProfiles: {
-                        for (final message in _messages) ?message.profile,
-                      },
-                      onSelect: (profile) => _open(profile),
-                    )
-                  else if (_loading)
-                    const Center(child: CircularProgressIndicator())
-                  else
-                    Wrap(
-                      alignment: WrapAlignment.center,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
                       children: [
-                        TextButton(
-                          onPressed: () =>
-                              _open(scope.connection.gatewayProfile),
-                          child: Text(ngL.ng_brand_open_chat),
-                        ),
-                        if (_profileError != null)
-                          TextButton(
-                            onPressed: _refresh,
-                            child: Text(ngL.ng_retry),
+                        Expanded(
+                          child: Text(
+                            ngL.ng_profiles,
+                            style: Theme.of(context).textTheme.headlineSmall,
                           ),
+                        ),
+                        Flexible(
+                          child: PopupMenuButton<String>(
+                            tooltip: ngL.ng_gateways,
+                            initialValue: scope.connection.id,
+                            onSelected: (id) => unawaited(
+                              scope.switchOverviewGateway?.call(id) ??
+                                  scope.switchTo(id),
+                            ),
+                            itemBuilder: (_) => [
+                              for (final connection in scope.connections)
+                                PopupMenuItem(
+                                  value: connection.id,
+                                  child: Text(connection.label),
+                                ),
+                            ],
+                            child: _AgentMenuLabel(
+                              label: scope.connection.label,
+                            ),
+                          ),
+                        ),
                       ],
                     ),
-                ],
+                    const SizedBox(height: 12),
+                    Expanded(
+                      child: profiles.isNotEmpty
+                          ? AgentProfileGrid(
+                              store: _avatars,
+                              profiles: profiles,
+                              active: scope.connection.gatewayProfile,
+                              unreadProfiles: {
+                                for (final message in _messages)
+                                  ?message.profile,
+                              },
+                              onSelect: (profile) => _open(profile),
+                            )
+                          : _loading
+                          ? const Center(child: CircularProgressIndicator())
+                          : Wrap(
+                              alignment: WrapAlignment.center,
+                              children: [
+                                TextButton(
+                                  onPressed: () =>
+                                      _open(scope.connection.gatewayProfile),
+                                  child: Text(ngL.ng_brand_open_chat),
+                                ),
+                                if (_profileError != null)
+                                  TextButton(
+                                    onPressed: _refresh,
+                                    child: Text(ngL.ng_retry),
+                                  ),
+                              ],
+                            ),
+                    ),
+                  ],
+                ),
               ),
             ),
             Positioned.fill(

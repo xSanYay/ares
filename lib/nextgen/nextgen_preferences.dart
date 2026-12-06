@@ -83,6 +83,10 @@ final ValueNotifier<bool> nextGenTurnActive = ValueNotifier(false);
 /// The accents NextGen offers (Kyllene's palette: one blue, five others).
 enum NgAccent { blue, violet, green, orange, pink, teal }
 
+enum NgProfileUnreadGlow { off, ring, soft }
+
+enum NgComposerLayout { compact, spacious }
+
 /// Look-and-feel settings for NextGen, observed by its theme.
 class NextGenLook extends ChangeNotifier {
   NextGenLook._();
@@ -94,6 +98,8 @@ class NextGenLook extends ChangeNotifier {
 
   /// Soft coloured light behind the top of each screen.
   bool glow = true;
+  NgProfileUnreadGlow profileUnreadGlow = NgProfileUnreadGlow.soft;
+  NgComposerLayout composerLayout = NgComposerLayout.compact;
 
   void _apply(void Function() change) {
     change();
@@ -108,6 +114,8 @@ abstract final class NextGenPreferences {
   static const accentKey = 'nextgen_accent';
   static const pureBlackKey = 'nextgen_pure_black';
   static const glowKey = 'nextgen_glow';
+  static const profileUnreadGlowKey = 'nextgen_profile_unread_glow';
+  static const composerLayoutKey = 'nextgen_composer_layout';
   static const starredModelsKey = 'nextgen_starred_models';
   static const recentModelsKey = 'nextgen_recent_models';
   static const lastSessionKeyPrefix = 'nextgen_last_session.';
@@ -150,6 +158,14 @@ abstract final class NextGenPreferences {
     );
     look.pureBlack = prefs.getBool(pureBlackKey) ?? false;
     look.glow = prefs.getBool(glowKey) ?? true;
+    look.profileUnreadGlow = switch (prefs.getString(profileUnreadGlowKey)) {
+      'off' => NgProfileUnreadGlow.off,
+      'ring' => NgProfileUnreadGlow.ring,
+      _ => NgProfileUnreadGlow.soft,
+    };
+    look.composerLayout = prefs.getString(composerLayoutKey) == 'spacious'
+        ? NgComposerLayout.spacious
+        : NgComposerLayout.compact;
   }
 
   static Future<void> setEnabled(SharedPreferences prefs, bool enabled) async {
@@ -191,6 +207,24 @@ abstract final class NextGenPreferences {
   static Future<void> setGlow(SharedPreferences prefs, bool value) async {
     NextGenLook.instance._apply(() => NextGenLook.instance.glow = value);
     await prefs.setBool(glowKey, value);
+  }
+
+  static Future<void> setProfileUnreadGlow(
+    SharedPreferences prefs,
+    NgProfileUnreadGlow value,
+  ) async {
+    final look = NextGenLook.instance;
+    look._apply(() => look.profileUnreadGlow = value);
+    await prefs.setString(profileUnreadGlowKey, value.name);
+  }
+
+  static Future<void> setComposerLayout(
+    SharedPreferences prefs,
+    NgComposerLayout value,
+  ) async {
+    final look = NextGenLook.instance;
+    look._apply(() => look.composerLayout = value);
+    await prefs.setString(composerLayoutKey, value.name);
   }
 
   static List<String> starredModels(SharedPreferences prefs) =>

@@ -18,6 +18,7 @@ import '../../core/widgets/desktop_shortcuts.dart';
 import '../../core/widgets/command_palette.dart';
 import '../../core/widgets/hermes_profile_picker.dart';
 import '../../core/services/hermes_deeplink.dart';
+import '../../core/services/wake_voice_request.dart';
 import '../data/nextgen_gateway.dart';
 import '../data/agent_inbox.dart';
 import '../data/chat_controller.dart';
@@ -142,6 +143,7 @@ class _NgMainPageState extends State<_NgMainContent>
     super.initState();
     widget.shareIntents?.pendingShare.addListener(_onExternalAction);
     widget.launchIntents?.pendingQuickChat.addListener(_onExternalAction);
+    widget.launchIntents?.pendingVolumeVoice.addListener(_onVolumeVoice);
     WidgetsBinding.instance.addObserver(this);
     _desktopShortcutSub = desktopShortcutBus.stream.listen(_onDesktopShortcut);
     _quickEntryTargets = QuickEntryTargets.register(
@@ -163,6 +165,7 @@ class _NgMainPageState extends State<_NgMainContent>
   void dispose() {
     widget.shareIntents?.pendingShare.removeListener(_onExternalAction);
     widget.launchIntents?.pendingQuickChat.removeListener(_onExternalAction);
+    widget.launchIntents?.pendingVolumeVoice.removeListener(_onVolumeVoice);
     _desktopShortcutSub?.cancel();
     _quickEntryTargets?.call();
     final deepLinkListener = _deepLinkListener;
@@ -197,6 +200,28 @@ class _NgMainPageState extends State<_NgMainContent>
     _scaffold.currentState?.closeDrawer();
     _openId(null, '', initialText: share?.text);
     _sharedPayload = share;
+  }
+
+  void _onVolumeVoice() {
+    if (!mounted ||
+        _sessions == null ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+        widget.launchIntents?.takePendingVolumeVoice() != true) {
+      return;
+    }
+    final scope = NgScope.of(context);
+    if (_chat?.running == true) {
+      ngToast(context, ngL.ng_running);
+      return;
+    }
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    _scaffold.currentState?.closeDrawer();
+    WakeVoiceRequest.request(
+      connectionId: scope.connection.id,
+      profile: scope.connection.gatewayProfile,
+      freshSession: true,
+    );
+    _openId(null, '');
   }
 
   /// The chat a notification tap asked for, when it belongs to this
@@ -260,7 +285,8 @@ class _NgMainPageState extends State<_NgMainContent>
           link.isFor(scope.connection.id, scope.connection.gatewayProfile);
       final external =
           widget.shareIntents?.pendingShare.value != null ||
-          (widget.launchIntents?.pendingQuickChat.value ?? false);
+          (widget.launchIntents?.pendingQuickChat.value ?? false) ||
+          widget.launchIntents?.pendingVolumeVoice.value != null;
       final answer = nextGenNotificationAnswer.value;
       final answering = answer?.connectionId == scope.connection.id;
       final coldStart = widget.takeColdStart();
@@ -303,9 +329,10 @@ class _NgMainPageState extends State<_NgMainContent>
       _listenForRequests(scope);
       unawaited(_sessions!.refresh());
       if (external) {
-        WidgetsBinding.instance.addPostFrameCallback(
-          (_) => _onExternalAction(),
-        );
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _onExternalAction();
+          _onVolumeVoice();
+        });
       }
     } else {
       sessions.scope = scope;
@@ -314,6 +341,10 @@ class _NgMainPageState extends State<_NgMainContent>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        widget.launchIntents?.pendingVolumeVoice.value != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _onVolumeVoice());
+    }
     final wasForeground = _foreground;
     // In sight while resumed or only covered (the notification shade).
     _foreground =
@@ -496,10 +527,6 @@ class _NgMainPageState extends State<_NgMainContent>
     HermesProfileChoices choices,
     String? profile,
   ) async {
-    if (_chat?.running == true ||
-        (_sessions?.sessions.any((session) => session.isActive) ?? false)) {
-      return;
-    }
     final scope = NgScope.of(context);
     final switchProfile = scope.switchProfile;
     if (switchProfile == null) return;
@@ -1123,11 +1150,6 @@ class _NgMainPageState extends State<_NgMainContent>
     }
 
     if (profile != scope.connection.gatewayProfile) {
-      if (_chat?.running == true ||
-          (_sessions?.sessions.any((session) => session.isActive) ?? false)) {
-        ngToast(context, ngL.ng_running);
-        return;
-      }
       await scope.openAgent?.call(choices, profile, sessionId);
       return;
     }
@@ -1221,9 +1243,7 @@ class _NgMainPageState extends State<_NgMainContent>
       onNewChat: _newChat,
       onDestination: _go,
       onProfileSelected: _switchHermesProfile,
-      profileSwitchEnabled:
-          _chat?.running != true &&
-          !(_sessions?.sessions.any((session) => session.isActive) ?? false),
+      profileSwitchEnabled: NgScope.of(context).switchProfile != null,
       docked: docked,
     );
 
@@ -1237,7 +1257,13 @@ class _NgMainPageState extends State<_NgMainContent>
 
     final agents = _usesAgentHomepage;
     final view = _landing && agents
-        ? NgAgentHomePage(onOpenAgent: _openAgent)
+        ? NgAgentHomePage(
+            onOpenAgent: _openAgent,
+            onOpenSettings: () => _go(
+              NgDestination.settings,
+              settingsCategory: SettingsCategory.appearance,
+            ),
+          )
         : _landing
         ? NgBrandLanding(
             sessions: _sessions!,

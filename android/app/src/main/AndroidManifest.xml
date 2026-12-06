@@ -66,6 +66,18 @@
                 android:name="flutter_deeplinking_enabled"
                 android:value="false" />
         </activity>
+        <service
+            android:name=".HermesVolumeShortcutService"
+            android:exported="true"
+            android:label="@string/hermes_volume_shortcut_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/hermes_volume_shortcut" />
+        </service>
         <!-- Notification-only messaging. No car launcher/category service. -->
         <meta-data android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />

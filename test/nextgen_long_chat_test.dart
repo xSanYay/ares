@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +16,7 @@ import 'package:hermes_android/nextgen/data/history_rows.dart';
 import 'package:hermes_android/nextgen/data/nextgen_gateway.dart';
 import 'package:hermes_android/nextgen/nextgen_preferences.dart';
 import 'package:hermes_android/nextgen/theme/nextgen_theme.dart';
+import 'package:hermes_android/nextgen/ui/chat_appearance.dart';
 import 'package:hermes_android/nextgen/ui/chat_view.dart';
 import 'package:hermes_android/nextgen/ui/nextgen_scope.dart';
 import 'package:http/http.dart' as http;
@@ -238,6 +240,179 @@ void main() {
       );
     },
   );
+
+  testWidgets('agent chat bounds long bubbles and reveals actions on hold', (
+    t,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 780);
+    addTearDown(t.view.reset);
+    final gateway = NextGenGateway(_conn());
+    final chat = NgChatController(gateway, sessionId: 'id', title: 'Testing');
+    addTearDown(gateway.dispose);
+    addTearDown(chat.dispose);
+    final token = 'verylongunbrokenword' * 7;
+    chat.debugApplyHistory([
+      {'id': 'p', 'role': 'user', 'content': token},
+      {'id': 'a', 'role': 'assistant', 'content': 'Reply with `$token`'},
+    ]);
+
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        theme: nextGenTheme(Brightness.dark, NextGenLook.instance),
+        home: NgScope(
+          connManager: ConnectionManager(prefs),
+          gateway: gateway,
+          connections: [gateway.connection],
+          switchTo: (_) async {},
+          addGateway: () async {},
+          signOut: (_) async {},
+          reload: () async {},
+          signInAgain: () async {},
+          child: NgChatView(chat: chat, agentsHeader: const Text('Agent')),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    final user = find.byKey(
+      ValueKey(
+        'ng-user-bubble-${chat.items.whereType<NgUserItem>().single.key}',
+      ),
+    );
+    final agent = find.byKey(
+      ValueKey(
+        'ng-agent-bubble-${chat.items.whereType<NgAssistantItem>().single.key}',
+      ),
+    );
+    expect(find.text('Edit and resend'), findsNothing);
+    expect(find.byTooltip('Read aloud'), findsNothing);
+    final transcript = t.getRect(find.byKey(const ValueKey('ng-transcript')));
+    expect(t.getRect(agent).right, lessThan(transcript.right));
+    final markdown = find.descendant(
+      of: agent,
+      matching: find.byType(MarkdownBody),
+    );
+    expect(
+      t.getRect(markdown).left,
+      greaterThanOrEqualTo(t.getRect(agent).left),
+    );
+    expect(
+      t.getRect(markdown).right,
+      lessThanOrEqualTo(t.getRect(agent).right),
+    );
+    for (final bubble in [agent, user]) {
+      final bounds = t.getRect(bubble);
+      final paragraphs = find.descendant(
+        of: bubble,
+        matching: find.byType(RichText),
+      );
+      final longText = t
+          .renderObjectList<RenderParagraph>(paragraphs)
+          .firstWhere(
+            (paragraph) => paragraph.text.toPlainText().contains(token),
+          );
+      final boxes = longText.getBoxesForSelection(
+        TextSelection(
+          baseOffset: 0,
+          extentOffset: longText.text.toPlainText().length,
+        ),
+      );
+      expect(boxes.map((box) => box.top).toSet().length, greaterThan(1));
+      for (final box in boxes) {
+        expect(
+          longText.localToGlobal(Offset(box.left, 0)).dx,
+          greaterThanOrEqualTo(bounds.left - 1),
+        );
+        expect(
+          longText.localToGlobal(Offset(box.right, 0)).dx,
+          lessThanOrEqualTo(bounds.right + 1),
+        );
+      }
+    }
+    await t.longPress(agent);
+    await t.pumpAndSettle();
+    expect(find.text('Read aloud'), findsOneWidget);
+    await t.tapAt(const Offset(5, 40));
+    await t.pumpAndSettle();
+    await t.ensureVisible(user);
+    await t.longPress(user);
+    await t.pumpAndSettle();
+    expect(find.text('Edit and resend'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('chat appearance saves and applies to its own profile', (
+    t,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(360, 780);
+    addTearDown(t.view.reset);
+    final gateway = NextGenGateway(_conn());
+    final chat = NgChatController(gateway, title: 'Testing');
+    try {
+      await t.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: nextGenTheme(Brightness.dark, NextGenLook.instance),
+          home: NgScope(
+            connManager: ConnectionManager(prefs),
+            gateway: gateway,
+            connections: [gateway.connection],
+            switchTo: (_) async {},
+            addGateway: () async {},
+            signOut: (_) async {},
+            reload: () async {},
+            signInAgain: () async {},
+            child: NgChatView(chat: chat, agentsHeader: const Text('Agent')),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('chat-tools-menu')));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Chat appearance'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Custom name'));
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(TextFormField), 'My Journal');
+      await t.tap(find.text('Violet'));
+      await t.tap(find.widgetWithText(FilledButton, 'Save'));
+      await t.pumpAndSettle();
+
+      expect(find.text('My Journal'), findsOneWidget);
+      expect(
+        t.widget<NgChatBackdropView>(find.byType(NgChatBackdropView)).backdrop,
+        NgChatBackdrop.violet,
+      );
+      final saved = NgChatAppearanceStore(
+        preferences: prefs,
+        connectionId: gateway.connection.id,
+        profile: gateway.profile,
+      ).value;
+      expect(saved.customName, 'My Journal');
+      expect(saved.backdrop, NgChatBackdrop.violet);
+      final other = NgChatAppearanceStore(
+        preferences: prefs,
+        connectionId: gateway.connection.id,
+        profile: 'another-agent',
+      ).value;
+      expect(other.identity, NgChatIdentity.ares);
+      expect(other.backdrop, NgChatBackdrop.glow);
+    } finally {
+      await t.pumpWidget(const SizedBox.shrink());
+      chat.dispose();
+      gateway.dispose();
+      await t.pump();
+    }
+  });
 
   group('Markdown chunks', () {
     test('short text stays whole', () {

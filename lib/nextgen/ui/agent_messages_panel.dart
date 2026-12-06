@@ -10,7 +10,7 @@ import 'agent_profile_grid.dart';
 ///
 /// The selected [AgentInboxItem] is passed through unchanged to [onTap], so
 /// callers retain its precise session and optional message identity.
-class AgentMessagesPanel extends StatelessWidget {
+class AgentMessagesPanel extends StatefulWidget {
   const AgentMessagesPanel({
     super.key,
     required this.messages,
@@ -21,6 +21,8 @@ class AgentMessagesPanel extends StatelessWidget {
     this.avatarBuilder,
   });
 
+  static const double collapsedHeight = 62;
+
   final List<AgentInboxItem> messages;
   final Future<void> Function() onRefresh;
   final ValueChanged<AgentInboxItem> onTap;
@@ -29,92 +31,158 @@ class AgentMessagesPanel extends StatelessWidget {
   final Widget Function(BuildContext context, String? profile)? avatarBuilder;
 
   @override
-  Widget build(BuildContext context) {
-    final c = NgColors.of(context);
-    return DraggableScrollableSheet(
-      expand: false,
-      initialChildSize: 0.18,
-      minChildSize: 0.10,
-      maxChildSize: 0.85,
-      builder: (context, scrollController) => Material(
-        color: c.sheet,
-        clipBehavior: Clip.antiAlias,
-        borderRadius: const BorderRadius.vertical(
-          top: Radius.circular(NgRadii.xl),
-        ),
-        child: Column(
-          children: [
-            Expanded(
-              child: RefreshIndicator(
-                onRefresh: onRefresh,
-                child: ListView.builder(
-                  controller: scrollController,
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  itemCount: messages.isEmpty
-                      ? 2
-                      : messages.length + 1 + (error == null ? 0 : 1),
-                  itemBuilder: (context, index) {
-                    if (index == 0) return _header(context);
-                    if (messages.isEmpty) {
-                      return _emptyContent(context);
-                    }
-                    if (error != null && index == 1) {
-                      return _errorBanner(context);
-                    }
-                    final itemIndex = index - 1 - (error == null ? 0 : 1);
-                    if (itemIndex < 0 || itemIndex >= messages.length) {
-                      return const SizedBox.shrink();
-                    }
-                    return _messageRow(context, messages[itemIndex]);
-                  },
-                ),
-              ),
-            ),
-            if (isLoading && messages.isNotEmpty)
-              const LinearProgressIndicator(minHeight: 2),
-          ],
-        ),
-      ),
+  State<AgentMessagesPanel> createState() => _AgentMessagesPanelState();
+}
+
+class _AgentMessagesPanelState extends State<AgentMessagesPanel> {
+  final DraggableScrollableController _controller =
+      DraggableScrollableController();
+  static const double _expandedSize = 0.72;
+
+  void _toggleExpanded(double collapsed) {
+    if (!_controller.isAttached) return;
+    final target = _controller.size > collapsed + 0.03
+        ? collapsed
+        : _expandedSize;
+    _controller.animateTo(
+      target,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
     );
   }
 
-  Widget _header(BuildContext context) {
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final c = NgColors.of(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 10, 20, 12),
-      child: Column(
-        children: [
-          Container(
-            width: 38,
-            height: 4,
-            decoration: BoxDecoration(
-              color: c.text3.withValues(alpha: 0.45),
-              borderRadius: BorderRadius.circular(NgRadii.full),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final collapsed =
+            (AgentMessagesPanel.collapsedHeight / constraints.maxHeight)
+                .clamp(0.05, 0.60)
+                .toDouble();
+        return DraggableScrollableSheet(
+          expand: false,
+          controller: _controller,
+          initialChildSize: collapsed,
+          minChildSize: collapsed,
+          maxChildSize: 0.90,
+          snap: true,
+          snapSizes: const [_expandedSize],
+          builder: (context, scrollController) => Material(
+            color: c.sheet,
+            clipBehavior: Clip.antiAlias,
+            borderRadius: const BorderRadius.vertical(
+              top: Radius.circular(NgRadii.xl),
+            ),
+            child: RefreshIndicator(
+              onRefresh: widget.onRefresh,
+              child: ListView.builder(
+                padding: EdgeInsets.zero,
+                controller: scrollController,
+                physics: const AlwaysScrollableScrollPhysics(),
+                itemCount:
+                    1 +
+                    (widget.messages.isEmpty
+                        ? 1
+                        : widget.messages.length +
+                              (widget.error == null ? 0 : 1)),
+                itemBuilder: (context, index) {
+                  if (index == 0) return _header(context, collapsed);
+                  if (widget.messages.isEmpty) return _emptyContent(context);
+                  if (widget.error != null && index == 1) {
+                    return _errorBanner(context);
+                  }
+                  return _messageRow(
+                    context,
+                    widget.messages[index - (widget.error == null ? 1 : 2)],
+                  );
+                },
+              ),
             ),
           ),
-          const SizedBox(height: 14),
-          Text(
-            'Messages',
-            textAlign: TextAlign.center,
-            style: NgType.heading.copyWith(color: c.text),
+        );
+      },
+    );
+  }
+
+  Widget _header(BuildContext context, double collapsed) {
+    final c = NgColors.of(context);
+    return ListenableBuilder(
+      listenable: _controller,
+      builder: (context, _) {
+        final expanded =
+            _controller.isAttached && _controller.size > collapsed + 0.03;
+        void toggle() => _toggleExpanded(collapsed);
+        return Semantics(
+          button: true,
+          label: 'Messages',
+          expanded: expanded,
+          hint: 'Swipe up to expand or tap to toggle.',
+          onTap: toggle,
+          child: ExcludeSemantics(
+            child: InkWell(
+              onTap: toggle,
+              child: SizedBox(
+                height: AgentMessagesPanel.collapsedHeight,
+                child: Column(
+                  children: [
+                    const SizedBox(height: 8),
+                    Container(
+                      width: 38,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: c.text3.withValues(alpha: 0.65),
+                        borderRadius: BorderRadius.circular(NgRadii.full),
+                      ),
+                    ),
+                    Expanded(
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          Center(
+                            child: Text(
+                              'Messages',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: NgType.heading.copyWith(color: c.text),
+                            ),
+                          ),
+                          PositionedDirectional(
+                            end: 16,
+                            child: Icon(
+                              expanded ? Icons.expand_more : Icons.expand_less,
+                              color: c.text2,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
-          if (messages.isEmpty && isLoading && error == null) ...[
-            const SizedBox(height: 20),
-            const Center(child: CircularProgressIndicator()),
-          ],
-        ],
-      ),
+        );
+      },
     );
   }
 
   Widget _emptyContent(BuildContext context) {
-    if (isLoading && error == null) return const SizedBox(height: 1);
-    if (error != null) {
+    if (widget.isLoading && widget.error == null) {
+      return const SizedBox(height: 1);
+    }
+    if (widget.error != null) {
       return _EmptyState(
         icon: Icons.mark_email_unread_outlined,
         title: ngL.failed_to_load_messages,
         actionLabel: ngL.refresh,
-        onAction: onRefresh,
+        onAction: widget.onRefresh,
       );
     }
     return _EmptyState(icon: Icons.inbox_outlined, title: ngL.no_new_messages);
@@ -137,7 +205,7 @@ class AgentMessagesPanel extends StatelessWidget {
                   style: NgType.caption.copyWith(color: c.danger),
                 ),
               ),
-              TextButton(onPressed: onRefresh, child: Text(ngL.refresh)),
+              TextButton(onPressed: widget.onRefresh, child: Text(ngL.refresh)),
             ],
           ),
         ),
@@ -153,12 +221,12 @@ class AgentMessagesPanel extends StatelessWidget {
         ? ngL.ng_server_default
         : humanizeAgentProfile(profile);
     final avatar =
-        avatarBuilder?.call(context, item.profile) ??
+        widget.avatarBuilder?.call(context, item.profile) ??
         _ProfileAvatar(profile: item.profile);
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        onTap: () => onTap(item),
+        onTap: () => widget.onTap(item),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
           child: Row(
