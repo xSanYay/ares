@@ -38,6 +38,13 @@ require(parkedEnvironment == null || parkedEnvironment == parked.toString()) {
     "Select Automotive using --dart-define=ARES_PARKED_AUTOMOTIVE, not the environment alone"
 }
 val parkedPreview = parked && !playBuild
+val privateApkUpdates = dartFlag("ARES_PRIVATE_UPDATES")
+require(!privateApkUpdates || (!playBuild && !parked)) {
+    "APK updates are available only in the sideloaded phone APK"
+}
+require(!dartFlag("ARES_GITHUB_UPDATES") || privateApkUpdates) {
+    "GitHub updates require the sideloaded APK update installer"
+}
 val parkedPlay = parked && playBuild
 val automotiveCodeOffset = 1_000_000_000
 val maxPlayVersionCode = 2_100_000_000
@@ -80,6 +87,7 @@ android {
        manifestPlaceholders["appLabel"] = "Ares"
        buildConfigField("boolean", "PLAY_BUILD", playBuild.toString())
        buildConfigField("boolean", "PARKED_AUTOMOTIVE", parked.toString())
+       buildConfigField("boolean", "PRIVATE_APK_UPDATES", privateApkUpdates.toString())
        }
 
        buildFeatures {
@@ -131,6 +139,8 @@ android {
       // A build-invocation-specific overlay keeps the default GitHub release
       // unchanged without introducing flavour-specific APK names.
       sourceSets.getByName("release").manifest.srcFile("src/play/AndroidManifest.xml")
+   } else if (privateApkUpdates) {
+      sourceSets.getByName("release").manifest.srcFile("src/privateUpdates/AndroidManifest.xml")
    }
 
    androidResources {

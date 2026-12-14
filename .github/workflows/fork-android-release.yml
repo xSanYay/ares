@@ -1,0 +1,167 @@
+name: Ares ARM64 release
+
+on:
+  push:
+    tags:
+      - 'ares-v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ares-arm64-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'xSanYay/ares' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      build-number: ${{ steps.release.outputs.build-number }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check tag and release commit
+        id: release
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_PROTECTED" != true ]]; then
+            echo "Configure an active tag ruleset for ares-v* before releasing."
+            exit 1
+          fi
+          if [[ ! "$GITHUB_REF_NAME" =~ ^ares-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\+([1-9][0-9]{0,8})$ ]]; then
+            echo "Use a tag such as ares-v5.0.15+5015."
+            exit 1
+          fi
+          version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+          build_number="${BASH_REMATCH[4]}"
+          if (( build_number <= 5014 || build_number > 209999999 )); then
+            echo "The build number must upgrade Ares 5.0.14 and fit Android's version-code limit."
+            exit 1
+          fi
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          printf 'version=%s\nbuild-number=%s\n' "$version" "$build_number" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.0'
+          channel: stable
+
+      - name: Install Android SDK components
+        run: sdkmanager 'platforms;android-34' 'platforms;android-35' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+
+      - name: Build unsigned ARM64 APK
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          BUILD_NUMBER: ${{ steps.release.outputs.build-number }}
+        run: |
+          flutter pub get
+          flutter build apk --no-pub --release --target-platform android-arm64 \
+            --split-per-abi --dart-define=ARES_PRIVATE_UPDATES=true \
+            --dart-define=ARES_GITHUB_UPDATES=true \
+            --build-name "$VERSION" --build-number "$BUILD_NUMBER"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-ares-arm64
+          path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  sign-and-publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: ares-release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      BUILD_NUMBER: ${{ needs.build.outputs.build-number }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install signing tools
+        run: sdkmanager 'build-tools;36.0.0'
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: unsigned-ares-arm64
+
+      - name: Sign and verify APK
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          : "${KEYSTORE_BASE64:?Set KEYSTORE_BASE64 in the ares-release environment}"
+          : "${STORE_PASSWORD:?Set STORE_PASSWORD}" "${KEY_PASSWORD:?Set KEY_PASSWORD}" "${KEY_ALIAS:?Set KEY_ALIAS}"
+          umask 077
+          signing_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$signing_dir"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$signing_dir/ares.keystore"
+
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/zipalign" -P 16 -f 4 app-arm64-v8a-release.apk "$signing_dir/aligned.apk"
+          mkdir release-assets
+          apk="release-assets/ares-$VERSION-$BUILD_NUMBER-arm64.apk"
+          "$tools/apksigner" sign --ks "$signing_dir/ares.keystore" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --v4-signing-enabled false \
+            --out "$apk" "$signing_dir/aligned.apk"
+          env -u KEYSTORE_BASE64 -u STORE_PASSWORD -u KEY_PASSWORD -u KEY_ALIAS \
+            python3 scripts/check_local_apk.py "$apk" "$VERSION" "$BUILD_NUMBER"
+
+      - name: Write update manifest
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          build_number = int(os.environ["BUILD_NUMBER"])
+          apk = Path(f"release-assets/ares-{version}-{build_number}-arm64.apk")
+          with apk.open("rb") as file:
+              checksum = hashlib.file_digest(file, "sha256").hexdigest()
+          if apk.stat().st_size > 160 * 1024 * 1024:
+              raise SystemExit("APK exceeds Ares's download limit")
+          apk.with_name("ares-update.json").write_text(json.dumps({
+              "version": version,
+              "versionCode": build_number * 10 + 2,
+              "file": apk.name,
+              "size": apk.stat().st_size,
+              "sha256": checksum,
+          }) + "\n")
+          PY
+
+      - name: Publish signed APK and manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest="$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 \
+            --json isLatest,tagName --jq '.[] | select(.isLatest) | .tagName')"
+          if [[ "$latest" =~ ^ares-v[0-9]+\.[0-9]+\.[0-9]+\+([1-9][0-9]{0,8})$ ]] && \
+             (( BUILD_NUMBER <= BASH_REMATCH[1] )); then
+            echo "The latest Ares release already has this build number or a newer one."
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" release-assets/*.apk release-assets/ares-update.json \
+            --verify-tag --latest --title "Ares $VERSION" --generate-notes

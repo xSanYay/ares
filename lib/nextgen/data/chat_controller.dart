@@ -312,7 +312,7 @@ class NgNoticeItem extends NgItem {
 }
 
 /// What a collapsed system card is about.
-enum NgSystemKind { task, process, note, summary }
+enum NgSystemKind { task, process, note, summary, cron }
 
 /// Background results and runtime notices the agent receives as messages:
 /// a finished background process, a delegated-task batch, a model fallback.
@@ -322,6 +322,7 @@ class NgSystemItem extends NgItem {
   final String body;
   final String? summary;
   final bool hasIssues;
+  final bool previewOnly;
   bool expanded = false;
   DateTime? time;
   NgSystemItem(
@@ -330,6 +331,7 @@ class NgSystemItem extends NgItem {
     required this.body,
     this.summary,
     this.hasIssues = false,
+    this.previewOnly = false,
   });
 
   /// One line for the collapsed card: the server's summary, else the first
@@ -357,6 +359,15 @@ class NgSystemItem extends NgItem {
 NgSystemItem? ngSystemItemFor(String key, Map<String, dynamic> row) {
   final report = BackgroundReport.fromMessage(row);
   if (report != null) {
+    final delivery = ngCronDeliveryFor(report);
+    if (delivery != null) {
+      return NgSystemItem(
+        key,
+        kind: NgSystemKind.cron,
+        summary: delivery.title,
+        body: delivery.body,
+      );
+    }
     // LCM context summaries get their own collapsed "Summary" card.
     final isLcm =
         report.kind == BackgroundReportKind.task &&

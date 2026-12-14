@@ -99,11 +99,13 @@ class SettingsBrowser extends StatefulWidget {
     required this.items,
     this.initialCategory,
     this.initialTarget,
+    this.homeHeader,
   });
   final SettingsMode mode;
   final List<SettingsItem> items;
   final SettingsCategory? initialCategory;
   final String? initialTarget;
+  final Widget? homeHeader;
 
   @override
   State<SettingsBrowser> createState() => _SettingsBrowserState();
@@ -287,6 +289,10 @@ class _SettingsBrowserState extends State<SettingsBrowser> {
                           ),
                         ),
                     ] else ...[
+                      if (widget.homeHeader case final header?) ...[
+                        header,
+                        const SizedBox(height: 12),
+                      ],
                       TextField(
                         key: const ValueKey('settings-search'),
                         controller: _search,

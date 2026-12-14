@@ -9,6 +9,17 @@ import 'dart:convert';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import '../../core/models/background_report.dart';
+
+final _cronDeliveryHeader = RegExp(r'^\[Cron delivery: ([^\[\]\r\n]+)\]\r?\n');
+
+({String title, String body})? ngCronDeliveryFor(BackgroundReport report) {
+  final header = _cronDeliveryHeader.firstMatch(report.body);
+  if (header == null) return null;
+  final body = report.body.substring(header.end).trim();
+  return body.isEmpty ? null : (title: header[1]!.trim(), body: body);
+}
+
 /// Characters of a tool result, or of a call's arguments, kept per row.
 const ngRowToolChars = 16000;
 

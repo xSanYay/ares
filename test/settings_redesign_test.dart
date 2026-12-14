@@ -295,9 +295,11 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Pure black'));
+      final pureBlack = find.widgetWithText(SwitchListTile, 'Pure black');
+      expect(tester.widget<SwitchListTile>(pureBlack).value, isTrue);
+      await tester.tap(pureBlack);
       await tester.pumpAndSettle();
-      expect(prefs.getBool(NextGenPreferences.pureBlackKey), isTrue);
+      expect(prefs.getBool(NextGenPreferences.pureBlackKey), isFalse);
       expect(prefs.getString('theme_mode'), isNull);
       await tester.pageBack();
       await tester.pumpAndSettle();

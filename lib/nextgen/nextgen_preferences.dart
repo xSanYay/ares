@@ -3,6 +3,8 @@
 // NextGen and the classic interface share every saved connection, chat and
 // sign-in. Only how the app looks and which connection NextGen opens on launch
 // are kept here.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../core/services/turn_notification_service.dart'
     show WindowsToastTarget;
@@ -81,7 +83,7 @@ bool routeNotificationAnswerToNextGen({
 final ValueNotifier<bool> nextGenTurnActive = ValueNotifier(false);
 
 /// The accents NextGen offers (Kyllene's palette: one blue, five others).
-enum NgAccent { blue, violet, green, orange, pink, teal }
+enum NgAccent { ember, blue, violet, green, orange, pink, teal }
 
 enum NgProfileUnreadGlow { off, ring, soft }
 
@@ -92,9 +94,9 @@ class NextGenLook extends ChangeNotifier {
   NextGenLook._();
   static final NextGenLook instance = NextGenLook._();
 
-  ThemeMode themeMode = ThemeMode.system;
-  NgAccent accent = NgAccent.blue;
-  bool pureBlack = false;
+  ThemeMode themeMode = ThemeMode.light;
+  NgAccent accent = NgAccent.ember;
+  bool pureBlack = true;
 
   /// Soft coloured light behind the top of each screen.
   bool glow = true;
@@ -113,6 +115,7 @@ abstract final class NextGenPreferences {
   static const themeModeKey = 'nextgen_theme_mode';
   static const accentKey = 'nextgen_accent';
   static const pureBlackKey = 'nextgen_pure_black';
+  static const _monochromeDefaultKey = 'nextgen_monochrome_default_applied';
   static const glowKey = 'nextgen_glow';
   static const profileUnreadGlowKey = 'nextgen_profile_unread_glow';
   static const composerLayoutKey = 'nextgen_composer_layout';
@@ -150,14 +153,36 @@ abstract final class NextGenPreferences {
     look.themeMode = switch (prefs.getString(themeModeKey)) {
       'light' => ThemeMode.light,
       'dark' => ThemeMode.dark,
-      _ => ThemeMode.system,
+      'system' => ThemeMode.system,
+      _ => ThemeMode.light,
     };
     look.accent = NgAccent.values.firstWhere(
       (a) => a.name == prefs.getString(accentKey),
-      orElse: () => NgAccent.blue,
+      orElse: () => NgAccent.ember,
     );
-    look.pureBlack = prefs.getBool(pureBlackKey) ?? false;
+    final monochromeDefaultApplied =
+        prefs.getBool(_monochromeDefaultKey) == true;
+    look.pureBlack =
+        !monochromeDefaultApplied || (prefs.getBool(pureBlackKey) ?? true);
+    if (!monochromeDefaultApplied && nextGenEnabled.value) {
+      unawaited(_savePureBlack(prefs, true));
+    }
     look.glow = prefs.getBool(glowKey) ?? true;
+    const emberMigrationKey = 'nextgen_ember_light_applied';
+    if (nextGenEnabled.value && prefs.getBool(emberMigrationKey) != true) {
+      look.themeMode = ThemeMode.light;
+      look.accent = NgAccent.ember;
+      unawaited(
+        Future.wait([
+          prefs.setString(themeModeKey, ThemeMode.light.name),
+          prefs.setString(accentKey, NgAccent.ember.name),
+        ]).then((saved) async {
+          if (saved.every((value) => value)) {
+            await prefs.setBool(emberMigrationKey, true);
+          }
+        }),
+      );
+    }
     look.profileUnreadGlow = switch (prefs.getString(profileUnreadGlowKey)) {
       'off' => NgProfileUnreadGlow.off,
       'ring' => NgProfileUnreadGlow.ring,
@@ -201,7 +226,16 @@ abstract final class NextGenPreferences {
 
   static Future<void> setPureBlack(SharedPreferences prefs, bool value) async {
     NextGenLook.instance._apply(() => NextGenLook.instance.pureBlack = value);
-    await prefs.setBool(pureBlackKey, value);
+    await _savePureBlack(prefs, value);
+  }
+
+  static Future<void> _savePureBlack(
+    SharedPreferences prefs,
+    bool value,
+  ) async {
+    if (await prefs.setBool(pureBlackKey, value)) {
+      await prefs.setBool(_monochromeDefaultKey, true);
+    }
   }
 
   static Future<void> setGlow(SharedPreferences prefs, bool value) async {
@@ -264,6 +298,27 @@ abstract final class NextGenPreferences {
     String connectionId, {
     String? profile,
   }) => prefs.getString(_lastSessionKey(connectionId, profile));
+
+  static ({String? profile, String sessionId})? recentAgentChat(
+    SharedPreferences prefs,
+    String connectionId,
+  ) {
+    final parts = prefs.getStringList(
+      'nextgen_recent_agent_chat.$connectionId',
+    );
+    if (parts == null || parts.length != 2 || parts[1].isEmpty) return null;
+    return (profile: parts[0].isEmpty ? null : parts[0], sessionId: parts[1]);
+  }
+
+  static Future<bool> setRecentAgentChat(
+    SharedPreferences prefs,
+    String connectionId, {
+    required String? profile,
+    required String sessionId,
+  }) => prefs.setStringList('nextgen_recent_agent_chat.$connectionId', [
+    profile ?? '',
+    sessionId,
+  ]);
 
   static Future<void> setLastSession(
     SharedPreferences prefs,

@@ -1,6 +1,6 @@
-// NextGen design tokens: graphite surfaces that step up in lightness instead
-// of casting shadows, one accent, generous radii and Geist-sized type.
-// Colour values follow Kyllene's "modern" palette (MIT).
+// NextGen design tokens: graphite surfaces, one accent, and Geist typography.
+// Ember pairs warm neutrals with a subdued terracotta accent.
+// Based on Kyllene's "modern" palette (MIT).
 import 'package:flutter/material.dart';
 
 import '../../core/theme/hermes_theme.dart';
@@ -37,10 +37,15 @@ _AccentColors _accentColors(NgAccent accent, Brightness brightness) {
   // Light mode's link and label ink is a shade darker than the fill, so it
   // still clears 4.5:1 on its own 10% wash over the raised surfaces.
   final (light, lightText, darkColor) = switch (accent) {
+    NgAccent.ember => (
+      const Color(0xFF9C4B35),
+      const Color(0xFF803D2C),
+      const Color(0xFFD98E74),
+    ),
     NgAccent.violet => (
       const Color(0xFF7C3AED),
       const Color(0xFF7436DE),
-      const Color(0xFFA78BFA),
+      const Color(0xFFB39AFC),
     ),
     NgAccent.green => (
       const Color(0xFF137538),
@@ -69,7 +74,7 @@ _AccentColors _accentColors(NgAccent accent, Brightness brightness) {
           darkColor,
           _darkText,
           darkColor,
-          darkColor.withValues(alpha: 0.14),
+          darkColor.withValues(alpha: 0.08),
         )
       : _AccentColors(
           light,
@@ -152,7 +157,7 @@ class NgColors extends ThemeExtension<NgColors> {
 
   static NgColors of(BuildContext context) =>
       Theme.of(context).extension<NgColors>() ??
-      NgColors.build(Brightness.dark, NgAccent.blue, false, true);
+      NgColors.build(Brightness.dark, NgAccent.ember, true, true);
 
   factory NgColors.build(
     Brightness brightness,
@@ -160,7 +165,16 @@ class NgColors extends ThemeExtension<NgColors> {
     bool pureBlack,
     bool glow,
   ) {
-    final a = _accentColors(accent, brightness);
+    final monochrome = brightness == Brightness.dark && pureBlack;
+    final a = monochrome
+        ? const _AccentColors(
+            Color(0xFFD6D6D6),
+            Colors.black,
+            Color(0xFFE0E0E0),
+            Color(0x14FFFFFF),
+          )
+        : _accentColors(accent, brightness);
+    final ember = accent == NgAccent.ember;
     // Every ink clears 4.5:1 where it is drawn, for every accent: secondary
     // and muted text (hints, times, details) on every surface and on the
     // accent and status washes that tint rows; status inks on their own
@@ -171,18 +185,18 @@ class NgColors extends ThemeExtension<NgColors> {
       const warning = Color(0xFF8B5300);
       final line = const Color(0xFF0A0A1E);
       return NgColors(
-        background: const Color(0xFFF7F7F9),
-        surface: Colors.white,
-        surface2: const Color(0xFFF1F1F5),
-        surface3: const Color(0xFFE9E9EF),
-        well: const Color(0xFFF3F3F7),
+        background: ember ? const Color(0xFFF8F6F0) : const Color(0xFFF7F7F9),
+        surface: ember ? const Color(0xFFFFFDF8) : Colors.white,
+        surface2: ember ? const Color(0xFFF2EEE5) : const Color(0xFFF1F1F5),
+        surface3: ember ? const Color(0xFFF0EBE3) : const Color(0xFFE9E9EF),
+        well: ember ? const Color(0xFFF4F0E8) : const Color(0xFFF3F3F7),
         thumb: Colors.white,
         sheet: Colors.white,
-        input: Colors.white,
+        input: ember ? const Color(0xFFFFFDF8) : Colors.white,
         sidebar: Colors.white,
-        userBubble: a.accent,
-        onUserBubble: a.onAccent,
-        text: const Color(0xFF0A0A0C),
+        userBubble: ember ? const Color(0xFFEDE1D7) : a.accent,
+        onUserBubble: ember ? const Color(0xFF21201C) : a.onAccent,
+        text: ember ? const Color(0xFF21201C) : const Color(0xFF0A0A0C),
         text2: const Color(0xFF27272A),
         text3: const Color(0xFF5F5F68),
         textMuted: const Color(0xFF686870),
@@ -203,44 +217,58 @@ class NgColors extends ThemeExtension<NgColors> {
         glow: glow,
       );
     }
-    const danger = Color(0xFFF96F68);
-    const success = Color(0xFF3FB950);
+    const danger = Color(0xFFFF9089);
+    const success = Color(0xFF65C873);
     const warning = Color(0xFFF5A524);
-    final bg = pureBlack ? Colors.black : const Color(0xFF0A0A0C);
-    final surface = pureBlack
-        ? const Color(0xFF111114)
-        : const Color(0xFF16161A);
+    final bg = pureBlack
+        ? Colors.black
+        : ember
+        ? const Color(0xFF161615)
+        : const Color(0xFF151515);
+    final warm = ember && !monochrome;
+    final surface = warm ? const Color(0xFF201F1C) : const Color(0xFF202020);
+    final raised = warm ? const Color(0xFF282622) : const Color(0xFF282828);
+    final highest = warm ? const Color(0xFF302D28) : const Color(0xFF303030);
+    final foreground = monochrome
+        ? Colors.white
+        : warm
+        ? const Color(0xFFF5F2EA)
+        : const Color(0xFFF4F4F4);
     return NgColors(
       background: bg,
       surface: surface,
-      surface2: pureBlack ? const Color(0xFF17171C) : const Color(0xFF1C1C22),
-      surface3: pureBlack ? const Color(0xFF1E1E24) : const Color(0xFF232329),
-      well: pureBlack ? const Color(0xFF0C0C0E) : const Color(0xFF121215),
-      thumb: const Color(0xFF2C2C33),
-      sheet: pureBlack ? const Color(0xFF141418) : const Color(0xFF18181D),
-      input: surface,
+      surface2: raised,
+      surface3: highest,
+      well: warm ? const Color(0xFF1B1A17) : const Color(0xFF191919),
+      thumb: highest,
+      sheet: raised,
+      input: raised,
       sidebar: surface,
-      userBubble: a.accent,
-      onUserBubble: a.onAccent,
-      text: const Color(0xFFF4F4F6),
-      text2: const Color(0xFFD4D4D8),
-      text3: const Color(0xFFA1A1A9),
-      textMuted: const Color(0xFF898991),
+      userBubble: monochrome
+          ? const Color(0xFF303030)
+          : warm
+          ? const Color(0xFF45312A)
+          : a.accent,
+      onUserBubble: monochrome || warm ? foreground : a.onAccent,
+      text: foreground,
+      text2: warm ? const Color(0xFFD6D0C5) : const Color(0xFFD5D5D5),
+      text3: warm ? const Color(0xFFB7AEA1) : const Color(0xFFB4B4B4),
+      textMuted: warm ? const Color(0xFFA89E90) : const Color(0xFFA2A2A2),
       accent: a.accent,
       onAccent: a.onAccent,
       accentText: a.text,
       accentSoft: a.soft,
-      inverse: const Color(0xFFF4F4F6),
-      onInverse: const Color(0xFF0A0A0C),
-      stroke: Colors.white.withValues(alpha: 0.07),
-      strokeStrong: Colors.white.withValues(alpha: 0.12),
+      inverse: foreground,
+      onInverse: bg,
+      stroke: foreground.withValues(alpha: 0.09),
+      strokeStrong: foreground.withValues(alpha: 0.16),
       danger: danger,
       success: success,
       warning: warning,
-      dangerSoft: danger.withValues(alpha: 0.14),
-      successSoft: success.withValues(alpha: 0.13),
+      dangerSoft: danger.withValues(alpha: 0.10),
+      successSoft: success.withValues(alpha: 0.10),
       warningSoft: warning.withValues(alpha: 0.13),
-      glow: glow,
+      glow: glow && !monochrome,
     );
   }
 

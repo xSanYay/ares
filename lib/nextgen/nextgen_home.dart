@@ -52,7 +52,7 @@ class _NextGenHomeState extends State<NextGenHome> {
   String? _loadError;
 
   bool _coldStart = true;
-  ({String? sessionId})? _agentEntry;
+  ({String? sessionId, bool workspace})? _agentEntry;
 
   NgMainPage _mainPage() {
     final cold = _coldStart;
@@ -328,6 +328,7 @@ class _NextGenHomeState extends State<NextGenHome> {
     String? profile, {
     String? sessionId,
     bool openAgent = false,
+    bool workspace = false,
   }) async {
     final current = _gateway;
     if (current == null ||
@@ -363,7 +364,7 @@ class _NextGenHomeState extends State<NextGenHome> {
     } else {
       _profileOverrides[connection.id] = (baseline: baseline, profile: profile);
     }
-    if (openAgent) _agentEntry = (sessionId: sessionId);
+    if (openAgent) _agentEntry = (sessionId: sessionId, workspace: workspace);
     _navigator.currentState?.popUntil((r) => r.isFirst);
     _use(
       connection,
@@ -462,12 +463,14 @@ class _NextGenHomeState extends State<NextGenHome> {
       connections: connections,
       switchTo: _switchTo,
       switchProfile: _switchHermesProfile,
-      openAgent: (choices, profile, sessionId) => _switchHermesProfile(
-        choices,
-        profile,
-        sessionId: sessionId,
-        openAgent: true,
-      ),
+      openAgent: (choices, profile, sessionId, {required workspace}) =>
+          _switchHermesProfile(
+            choices,
+            profile,
+            sessionId: sessionId,
+            openAgent: true,
+            workspace: workspace,
+          ),
       switchOverviewGateway: _switchOverviewGateway,
       addGateway: () => _connectFlow(),
       signOut: _signOut,

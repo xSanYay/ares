@@ -123,47 +123,48 @@ void main() {
       );
       expect(items.map((item) => item.messageIdentity), ['reply-2']);
     });
+
+    test('a named profile keeps only replies beyond its local cursor', () {
+      final items = ngAgentInboxItemsForSession(
+        _session(lastReadAt: 1),
+        history,
+        profile: 'finance-advisor',
+        locallyReadAt: 130,
+      );
+      expect(items.map((item) => item.messageIdentity), ['reply-2']);
+    });
   });
 
   group('cron output read state', () {
-    test(
-      'legacy outputs require a real preview newer than the profile baseline',
-      () {
-        expect(
-          ngIsUnreadCronOutput(_cronOutput(), firstHomeVisitAt: 150),
-          isTrue,
-        );
-        expect(
-          ngIsUnreadCronOutput(_cronOutput(), firstHomeVisitAt: 250),
-          isFalse,
-        );
-        expect(
-          ngIsUnreadCronOutput(_cronOutput(preview: ''), firstHomeVisitAt: 150),
-          isFalse,
-        );
-        expect(
-          ngIsUnreadCronOutput(
-            _cronOutput(lastActive: 200),
-            firstHomeVisitAt: 150,
-            locallyReadAt: 201,
-          ),
-          isFalse,
-        );
-      },
-    );
+    test('recent completed runs with no preview still appear', () {
+      expect(ngIsUnreadCronOutput(_cronOutput(), recentSince: 150), isTrue);
+      expect(ngIsUnreadCronOutput(_cronOutput(), recentSince: 250), isFalse);
+      expect(
+        ngIsUnreadCronOutput(_cronOutput(preview: ''), recentSince: 150),
+        isTrue,
+      );
+      expect(
+        ngIsUnreadCronOutput(
+          _cronOutput(lastActive: 200),
+          recentSince: 150,
+          locallyReadAt: 201,
+        ),
+        isFalse,
+      );
+    });
 
     test('shared unread metadata takes precedence over a local baseline', () {
       expect(
         ngIsUnreadCronOutput(
           _cronOutput(unread: true, lastReadAt: 0),
-          firstHomeVisitAt: 250,
+          recentSince: 250,
         ),
         isTrue,
       );
       expect(
         ngIsUnreadCronOutput(
           _cronOutput(unread: false, lastReadAt: 100),
-          firstHomeVisitAt: 150,
+          recentSince: 150,
         ),
         isFalse,
       );

@@ -15,13 +15,14 @@ extension NgComposerLayoutStyle on NgComposerLayout {
     NgComposerLayout.spacious => const EdgeInsets.fromLTRB(14, 16, 14, 14),
   };
 
-  BoxDecoration frameDecoration(NgColors colors) => BoxDecoration(
-    color: colors.input,
-    borderRadius: BorderRadius.circular(
-      this == NgComposerLayout.spacious ? NgRadii.lg : NgRadii.xl,
-    ),
-    border: Border.all(color: colors.stroke),
-  );
+  BoxDecoration frameDecoration(NgColors colors, {bool agent = false}) =>
+      BoxDecoration(
+        color: colors.input,
+        borderRadius: BorderRadius.circular(
+          agent || this == NgComposerLayout.spacious ? NgRadii.lg : NgRadii.xl,
+        ),
+        border: Border.all(color: colors.stroke),
+      );
 
   Widget toolbar(NgColors colors, Widget child) {
     if (this == NgComposerLayout.compact) return child;

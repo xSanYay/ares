@@ -1,9 +1,4 @@
-"""Regression checks that the GitHub APK updater stays removed.
-
-Ares 4.0.17 and earlier could check GitHub Releases, download an APK and hand
-it to the Android installer. Updates now come only from the store or site the
-app was installed from, so no build may regain that path by accident.
-"""
+"""Keep the APK installer confined to opted-in sideloaded phone builds."""
 
 import json
 import unittest
@@ -51,7 +46,7 @@ class ApkUpdateGuardrailsTest(unittest.TestCase):
             )
             self.assertEqual(permission.get(TOOLS_NODE), "remove", overlay)
 
-    def test_no_release_check_or_installer_remains(self):
+    def test_no_public_release_check_or_installer_remains(self):
         for path in REMOVED_SOURCES:
             self.assertFalse((ROOT / path).exists(), path)
         sources = []
@@ -64,7 +59,21 @@ class ApkUpdateGuardrailsTest(unittest.TestCase):
         for source in sources:
             text = source.read_text(encoding="utf-8")
             for marker in ("api.github.com", "application/vnd.android.package-archive", "ACTION_INSTALL_PACKAGE", "PackageInstaller", "AppUpdateService", "ApkUpdateInstaller", "supportsApkSelfUpdate", "update_available_dialog", "checkForUpdate"):
-                self.assertNotIn(marker, text, f"{marker} in {source.relative_to(ROOT)}")
+                if marker == "application/vnd.android.package-archive" and source.name == "PrivateApkInstall.kt":
+                    self.assertIn("BuildConfig.PRIVATE_APK_UPDATES", text)
+                else:
+                    self.assertNotIn(marker, text, f"{marker} in {source.relative_to(ROOT)}")
+
+    def test_update_permission_is_sideloaded_phone_only(self):
+        overlay = ET.parse(ROOT / "android/app/src/privateUpdates/AndroidManifest.xml").getroot()
+        self.assertTrue(any(
+            item.get(ANDROID + "name") == INSTALL_PERMISSION
+            for item in overlay.findall("uses-permission")
+        ))
+        gradle = (ROOT / "android/app/build.gradle.kts").read_text()
+        self.assertIn('dartFlag("ARES_PRIVATE_UPDATES")', gradle)
+        self.assertIn('require(!privateApkUpdates || (!playBuild && !parked))', gradle)
+        self.assertIn('require(!dartFlag("ARES_GITHUB_UPDATES") || privateApkUpdates)', gradle)
 
     def test_retired_update_strings_are_absent_in_every_locale(self):
         removed_keys = {

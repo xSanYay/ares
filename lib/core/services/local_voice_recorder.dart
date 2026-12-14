@@ -19,6 +19,9 @@ abstract class VoiceRecorder {
   Future<bool> hasPermission({bool request = false});
   Future<bool> restore();
   Future<void> start();
+
+  /// Current microphone level in dBFS while recording.
+  Stream<double> recordingLevels();
   Future<void> stop();
   Future<void> resumeRecording();
   Future<Duration> get duration;
@@ -96,6 +99,13 @@ class LocalVoiceRecorder implements VoiceRecorder {
 
   @override
   Future<void> start() => _serial(_start);
+
+  @override
+  Stream<double> recordingLevels() =>
+      _recorder
+          ?.onAmplitudeChanged(const Duration(milliseconds: 100))
+          .map((sample) => sample.current) ??
+      const Stream.empty();
 
   Future<void> _start() async {
     if (isParkedAutomotive) throw UnsupportedError('Voice recording disabled');

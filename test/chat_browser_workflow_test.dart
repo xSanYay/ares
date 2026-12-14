@@ -50,6 +50,8 @@ class _IdleRecorder implements VoiceRecorder {
   @override
   Future<void> start() async {}
   @override
+  Stream<double> recordingLevels() => const Stream.empty();
+  @override
   Future<void> stop() async {}
 }
 

@@ -3,6 +3,7 @@ import 'package:hermes_android/core/services/local_voice_recorder.dart';
 
 class FakeRecorder implements VoiceRecorder {
   bool draft = false;
+  Stream<double> levels = const Stream.empty();
   bool live = false;
   bool closed = false;
   int deleted = 0;
@@ -30,6 +31,9 @@ class FakeRecorder implements VoiceRecorder {
   Future<void> start() async {
     live = true;
   }
+
+  @override
+  Stream<double> recordingLevels() => levels;
 
   @override
   Future<void> stop() async {

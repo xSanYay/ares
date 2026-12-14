@@ -54,7 +54,8 @@ fi
 stage=$(mktemp -d "$out/.staging.XXXXXX")
 trap 'rm -f -- "$stage/candidate.apk"; rmdir -- "$stage"' EXIT
 "$flutter" --no-version-check build apk --no-pub --release --target-platform android-arm64 \
-  --split-per-abi --build-name "$version" --build-number "$build_number"
+  --split-per-abi --dart-define=ARES_PRIVATE_UPDATES=true \
+  --build-name "$version" --build-number "$build_number"
 cp -- build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "$stage/candidate.apk"
 python3 scripts/check_local_apk.py "$stage/candidate.apk" "$version" "$build_number"
 mv -- "$stage/candidate.apk" "$apk"

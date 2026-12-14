@@ -57,6 +57,7 @@ class SettingsScreen extends StatefulWidget {
   final List<SettingsItem> extraItems;
   final SettingsCategory? initialCategory;
   final String? initialTarget;
+  final Widget? homeHeader;
   const SettingsScreen({
     required this.connection,
     this.dashboardClient,
@@ -65,6 +66,7 @@ class SettingsScreen extends StatefulWidget {
     this.extraItems = const [],
     this.initialCategory,
     this.initialTarget,
+    this.homeHeader,
     super.key,
   });
 
@@ -92,6 +94,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       mode: widget.mode,
       initialCategory: widget.initialCategory,
       initialTarget: widget.initialTarget,
+      homeHeader: widget.homeHeader,
       items: [
         ...widget.extraItems.where(
           (item) => item.id != 'ng.connection.sign-out',

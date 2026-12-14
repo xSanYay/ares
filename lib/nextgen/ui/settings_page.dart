@@ -27,6 +27,7 @@ import '../theme/nextgen_theme.dart';
 import 'models_page.dart';
 import 'agent_profile_grid.dart';
 import 'composer_layout.dart';
+import 'private_update_tile.dart';
 import 'nextgen_scope.dart';
 import 'widgets.dart';
 import '../nextgen_l10n.dart';
@@ -120,7 +121,27 @@ class _NgSettingsPageState extends State<NgSettingsPage> {
           mode: SettingsMode.nextgen,
           initialCategory: widget.initialCategory,
           initialTarget: widget.initialTarget,
+          homeHeader: NgCard(
+            child: ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.dns_outlined, color: c.accentText),
+              title: Text(scope.connection.label),
+              subtitle: const Text('Connected device'),
+            ),
+          ),
           extraItems: [
+            if (privateApkUpdates &&
+                !kIsWeb &&
+                defaultTargetPlatform == TargetPlatform.android)
+              SettingsItem(
+                id: 'ng.private-updates',
+                category: SettingsCategory.about,
+                scope: SettingsScope.nextgen,
+                title: (_) => 'Check for updates',
+                builder: (_) => PrivateUpdateTile(
+                  gateway: Uri.parse(scope.gateway.url.canonical),
+                ),
+              ),
             SettingsItem(
               id: 'ng.theme',
               category: SettingsCategory.appearance,
@@ -172,54 +193,61 @@ class _NgSettingsPageState extends State<NgSettingsPage> {
                                 m.single,
                               ),
                         ),
-                        const SizedBox(height: 18),
-                        Text(
-                          ngL.ng_accent,
-                          style: NgType.label.copyWith(color: c.text2),
-                        ),
-                        const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 12,
-                          runSpacing: 12,
-                          children: [
-                            for (final a in NgAccent.values)
-                              Semantics(
-                                selected: a == look.accent,
-                                child: IconButton(
-                                  tooltip: switch (a) {
-                                    NgAccent.blue => ngL.theme_palette_blue,
-                                    NgAccent.violet => ngL.theme_palette_purple,
-                                    NgAccent.green => ngL.theme_palette_green,
-                                    NgAccent.orange => ngL.theme_palette_orange,
-                                    NgAccent.pink => ngL.theme_palette_pink,
-                                    NgAccent.teal => ngL.theme_palette_teal,
-                                  },
-                                  constraints: const BoxConstraints(
-                                    minWidth: 48,
-                                    minHeight: 48,
-                                  ),
-                                  onPressed: () => NextGenPreferences.setAccent(
-                                    scope.prefs,
-                                    a,
-                                  ),
-                                  icon: CircleAvatar(
-                                    radius: 18,
-                                    backgroundColor: ngAccentSwatch(
-                                      a,
-                                      brightness,
+                        if (brightness == Brightness.light ||
+                            !look.pureBlack) ...[
+                          const SizedBox(height: 18),
+                          Text(
+                            ngL.ng_accent,
+                            style: NgType.label.copyWith(color: c.text2),
+                          ),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 12,
+                            runSpacing: 12,
+                            children: [
+                              for (final a in NgAccent.values)
+                                Semantics(
+                                  selected: a == look.accent,
+                                  child: IconButton(
+                                    tooltip: switch (a) {
+                                      NgAccent.ember => 'Ember',
+                                      NgAccent.blue => ngL.theme_palette_blue,
+                                      NgAccent.violet =>
+                                        ngL.theme_palette_purple,
+                                      NgAccent.green => ngL.theme_palette_green,
+                                      NgAccent.orange =>
+                                        ngL.theme_palette_orange,
+                                      NgAccent.pink => ngL.theme_palette_pink,
+                                      NgAccent.teal => ngL.theme_palette_teal,
+                                    },
+                                    constraints: const BoxConstraints(
+                                      minWidth: 48,
+                                      minHeight: 48,
                                     ),
-                                    child: a == look.accent
-                                        ? Icon(
-                                            Icons.check,
-                                            size: 18,
-                                            color: c.onAccent,
-                                          )
-                                        : null,
+                                    onPressed: () =>
+                                        NextGenPreferences.setAccent(
+                                          scope.prefs,
+                                          a,
+                                        ),
+                                    icon: CircleAvatar(
+                                      radius: 18,
+                                      backgroundColor: ngAccentSwatch(
+                                        a,
+                                        brightness,
+                                      ),
+                                      child: a == look.accent
+                                          ? Icon(
+                                              Icons.check,
+                                              size: 18,
+                                              color: c.onAccent,
+                                            )
+                                          : null,
+                                    ),
                                   ),
                                 ),
-                              ),
-                          ],
-                        ),
+                            ],
+                          ),
+                        ],
                         const SizedBox(height: 8),
                         SwitchListTile(
                           contentPadding: EdgeInsets.zero,
@@ -238,8 +266,11 @@ class _NgSettingsPageState extends State<NgSettingsPage> {
                             ngL.ng_soft_accent_light_behind_each_screen,
                           ),
                           value: look.glow,
-                          onChanged: (v) =>
-                              NextGenPreferences.setGlow(scope.prefs, v),
+                          onChanged:
+                              brightness == Brightness.dark && look.pureBlack
+                              ? null
+                              : (v) =>
+                                    NextGenPreferences.setGlow(scope.prefs, v),
                         ),
                       ],
                     ),

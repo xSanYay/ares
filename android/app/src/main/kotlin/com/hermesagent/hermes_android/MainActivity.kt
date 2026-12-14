@@ -150,6 +150,16 @@ class MainActivity : FlutterActivity() {
                         }.isSuccess
                         result.success(opened)
                     }
+                    "openPrivateApkInstaller" -> {
+                        Thread {
+                            val status = runCatching {
+                                PrivateApkInstall(this@MainActivity).inspect()
+                            }
+                            runOnUiThread {
+                                result.success(runCatching { status.getOrNull()?.invoke() }.getOrNull() ?: "invalid")
+                            }
+                        }.start()
+                    }
                     else -> result.notImplemented()
                 }
             }

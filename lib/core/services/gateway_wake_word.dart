@@ -762,6 +762,8 @@ class GatewayWakeWordController extends ChangeNotifier {
   int _epoch = 0;
   String? _boundSessionId;
   Future<void>? _pauseBarrier;
+  Future<void>? _remotePause;
+  Future<void>? _clientCaptureStop;
 
   bool get isOwnerCurrent =>
       !_disposed &&
@@ -1143,11 +1145,12 @@ class GatewayWakeWordController extends ChangeNotifier {
     _syncPauseState();
   }
 
-  /// Awaitable barrier that releases the client mic and finishes `wake.pause`
-  /// before a voice conversation or dictation opens the capture device.
-  Future<void> pauseForVoice() {
+  /// Releases the client mic. A local recording can skip waiting for the
+  /// remote `wake.pause` acknowledgement once the device is free.
+  Future<void> pauseForVoice({bool waitForGateway = true}) {
     _voiceActive = true;
     _syncPauseState();
+    if (!waitForGateway) return _stopClientCapture();
     return _pauseBarrier ?? Future<void>.value();
   }
 
@@ -1178,9 +1181,13 @@ class GatewayWakeWordController extends ChangeNotifier {
         if (!isOwnerCurrent || pauseEpoch != _epoch || !transport.isConnected) {
           return;
         }
-        try {
-          await transport.call('wake.pause', _scopedParams());
-        } catch (_) {}
+        final request = Future.sync(
+          () => transport.call('wake.pause', _scopedParams()),
+        );
+        final completion = request.then<void>((_) {}, onError: (Object _) {});
+        _remotePause = completion;
+        await completion;
+        if (identical(_remotePause, completion)) _remotePause = null;
       }();
       _pauseBarrier = barrier;
       return;
@@ -1196,6 +1203,16 @@ class GatewayWakeWordController extends ChangeNotifier {
   Future<void> _resumeAfterPause() async {
     if (!isOwnerCurrent || _shouldPause || !transport.isConnected) return;
     final callEpoch = ++_epoch;
+    final pendingPause = _remotePause;
+    if (pendingPause != null) {
+      await pendingPause;
+      if (!isOwnerCurrent ||
+          _shouldPause ||
+          callEpoch != _epoch ||
+          !transport.isConnected) {
+        return;
+      }
+    }
     try {
       await transport.call('wake.resume', _scopedParams());
     } catch (_) {
@@ -1471,8 +1488,16 @@ class GatewayWakeWordController extends ChangeNotifier {
   Future<void> _stopClientCapture() async {
     final active = _feeder;
     _feeder = null;
-    if (active != null) {
-      await active.stop();
+    if (active == null) {
+      await _clientCaptureStop;
+      return;
+    }
+    final stopping = active.stop();
+    _clientCaptureStop = stopping;
+    try {
+      await stopping;
+    } finally {
+      if (identical(_clientCaptureStop, stopping)) _clientCaptureStop = null;
     }
   }
 

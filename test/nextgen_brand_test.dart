@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hermes_android/core/services/android_launch_intent_service.dart';
 import 'package:hermes_android/core/services/android_share_intent_service.dart';
@@ -21,6 +23,7 @@ import 'package:hermes_android/nextgen/ui/project_greeting.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../tool/brand_mockup_fixtures.dart';
+import 'support/fake_voice_recorder.dart';
 
 Future<void> _frames(WidgetTester t) async {
   for (var i = 0; i < 12; i++) {
@@ -37,6 +40,8 @@ Future<DemoGateway> _app(
   AndroidShareIntentService? shares,
   AndroidLaunchIntentService? launches,
   bool pane = false,
+  bool agentHomepage = false,
+  FakeRecorder? recorder,
 }) async {
   t.view.physicalSize = size;
   t.view.devicePixelRatio = 1;
@@ -73,8 +78,17 @@ Future<DemoGateway> _app(
         ),
       ),
       home: pane
-          ? Scaffold(body: NgChatView(chat: chat!))
-          : NgMainPage(shareIntents: shares, launchIntents: launches),
+          ? Scaffold(
+              body: NgChatView(
+                chat: chat!,
+                audioRecorderFactory: recorder == null ? null : () => recorder,
+              ),
+            )
+          : NgMainPage(
+              shareIntents: shares,
+              launchIntents: launches,
+              agentHomepage: agentHomepage,
+            ),
     ),
   );
   await _frames(t);
@@ -169,6 +183,146 @@ void main() {
       'release',
     );
   });
+
+  testWidgets('workspace opens the real chat and returns to Digest', (t) async {
+    await _app(t, agentHomepage: true, size: const Size(360, 780));
+    final digest = find.text('Unread messages');
+    expect(digest, findsOneWidget);
+    await t.drag(digest, const Offset(-150, 0));
+    await _frames(t);
+    expect(find.byTooltip('Conversations'), findsNothing);
+    expect(
+      t.widget<NgChatView>(find.byType(NgChatView)).chat.storedId,
+      demoChats.first.id,
+    );
+    final chat = t.widget<NgChatView>(find.byType(NgChatView)).chat;
+    chat.items.add(
+      NgAssistantItem('sample-table', open: false)
+        ..text =
+            '## Markdown preview\n\n| Style | Size |\n| --- | --- |\n| Body | 15 |',
+    );
+    chat.showCommandNotice(
+      '[Cron delivery: Study fact]\n**A readable result**',
+    );
+    await _frames(t);
+    expect(find.text('Study fact'), findsOneWidget);
+    expect(find.text('A readable result', findRichText: true), findsOneWidget);
+    expect(find.text('Background task finished'), findsNothing);
+
+    expect(
+      find.byKey(const ValueKey('ng-workspace-profile-switcher')),
+      findsNothing,
+    );
+    final transcriptBounds = t.getRect(
+      find.byKey(const ValueKey('ng-transcript')),
+    );
+    final composerBounds = t.getRect(
+      find.byKey(const ValueKey('ng-composer-field')),
+    );
+    expect(transcriptBounds.width, 360);
+    expect(composerBounds.left, lessThan(30));
+    final markdown = t.widget<MarkdownBody>(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is MarkdownBody &&
+            widget.data.startsWith('## Markdown preview'),
+      ),
+    );
+    expect(markdown.styleSheet?.tableBorder?.verticalInside, BorderSide.none);
+    final reply = find.byKey(const ValueKey('sample-table'));
+    expect(
+      find.descendant(of: reply, matching: find.byType(Material)),
+      findsNothing,
+    );
+
+    await t.tap(find.byTooltip('Expand composer'));
+    await _frames(t);
+    await t.enterText(
+      find.byKey(const ValueKey('ng-expanded-composer-field')),
+      'Saved draft',
+    );
+    await t.tap(find.byTooltip('Close'));
+    await _frames(t);
+    expect(
+      t
+          .widget<TextField>(find.byKey(const ValueKey('ng-composer-field')))
+          .controller!
+          .text,
+      'Saved draft',
+    );
+    await t.tap(find.byKey(const ValueKey('chat-tools-menu')));
+    await _frames(t);
+    final textSize = find.text('Text size').hitTestable();
+    await t.ensureVisible(textSize);
+    await t.tap(textSize);
+    await _frames(t);
+    expect(
+      find.byKey(const ValueKey('settings-control-text-size')),
+      findsOneWidget,
+    );
+    await t.pageBack();
+    await _frames(t);
+    await t.pageBack();
+    await _frames(t);
+    expect(find.byType(NgChatView), findsOneWidget);
+
+    expect(find.text('Digest'), findsNothing);
+    await t.tap(find.byTooltip('Back'));
+    await _frames(t);
+    expect(digest, findsOneWidget);
+    expect(find.byType(NgChatView), findsNothing);
+  });
+
+  testWidgets(
+    'holding the Android mic stops on release unless locked',
+    (t) async {
+      final levels = StreamController<double>.broadcast();
+      addTearDown(levels.close);
+      final recorder = FakeRecorder()..levels = levels.stream;
+      await _app(t, pane: true, recorder: recorder);
+      final mic = find.byKey(const ValueKey('ng-audio-record'));
+      final first = await t.startGesture(t.getCenter(mic));
+      await t.pump(const Duration(milliseconds: 30));
+      expect(recorder.live, isTrue);
+      final waveform = find.byKey(const ValueKey('ng-voice-waveform'));
+      final lastBar = find.descendant(
+        of: waveform,
+        matching: find.byKey(const ValueKey(15)),
+      );
+      expect(t.getSize(lastBar).height, 3);
+      levels.add(-4);
+      await t.pumpAndSettle();
+      expect(t.getSize(lastBar).height, greaterThan(15));
+      await t.pump(const Duration(milliseconds: 600));
+      await _frames(t);
+      expect(recorder.live, isTrue);
+      await first.up();
+      await _frames(t);
+      expect(recorder.live, isFalse);
+      expect(find.text('Recorded'), findsOneWidget);
+      await t.tap(find.byIcon(Icons.close_rounded));
+      await _frames(t);
+
+      final second = await t.startGesture(t.getCenter(mic));
+      await t.pump(const Duration(milliseconds: 600));
+      await _frames(t);
+      await second.moveBy(const Offset(0, -60));
+      await second.up();
+      await _frames(t);
+      expect(recorder.live, isTrue);
+      expect(find.byIcon(Icons.lock_outline), findsOneWidget);
+      await t.tap(find.byTooltip('Stop recording'));
+      await _frames(t);
+      expect(recorder.live, isFalse);
+      await t.tap(find.byIcon(Icons.close_rounded));
+      await _frames(t);
+      await t.tap(mic);
+      await _frames(t);
+      expect(recorder.live, isTrue);
+      expect(find.byIcon(Icons.lock_outline), findsOneWidget);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.android}),
+  );
 
   testWidgets('wide sidebar selection leaves landing', (t) async {
     await _app(t, size: const Size(1440, 900));

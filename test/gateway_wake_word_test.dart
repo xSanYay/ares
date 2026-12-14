@@ -21,6 +21,7 @@ class _FakeTransport {
 
   Map<String, dynamic> status;
   Map<String, dynamic> startResult;
+  Completer<Map<String, dynamic>>? pauseGate;
   final StreamController<StreamEvent> events;
   final StreamController<void> ready;
   final calls = <_Call>[];
@@ -36,6 +37,7 @@ class _FakeTransport {
     isConnected: () => true,
     call: (method, params, {timeout = const Duration(seconds: 30)}) async {
       calls.add(_Call(method, params));
+      if (method == 'wake.pause' && pauseGate != null) return pauseGate!.future;
       return switch (method) {
         'wake.status' => status,
         'wake.start' => startResult,
@@ -233,6 +235,40 @@ void main() {
       expect(controller.state.paused, isTrue);
       controller.setAppForeground(true);
       expect(gateway.callsTo('wake.resume'), hasLength(2));
+    },
+  );
+
+  test(
+    'local recording releases the mic without waiting for gateway pause',
+    () async {
+      final gateway = _FakeTransport(
+        status: const {
+          'available': true,
+          'enabled': true,
+          'listening': true,
+          'capture': 'remote',
+          'sample_rate': 16000,
+          'frame_length': 1280,
+        },
+      )..pauseGate = Completer<Map<String, dynamic>>();
+      final pcm = _FakePcmSource();
+      final controller = _controller(gateway, pcm);
+      addTearDown(() {
+        controller.dispose();
+        gateway.dispose();
+        pcm.dispose();
+      });
+      await controller.refreshStatus();
+      await Future<void>.delayed(Duration.zero);
+      expect(pcm.session?.stopped, isFalse);
+      await controller.pauseForVoice(waitForGateway: false);
+      expect(pcm.session?.stopped, isTrue);
+      expect(gateway.callsTo('wake.pause'), hasLength(1));
+      controller.setPausedForVoice(false);
+      expect(gateway.callsTo('wake.resume'), isEmpty);
+      gateway.pauseGate!.complete({'ok': true});
+      await Future<void>.delayed(Duration.zero);
+      expect(gateway.callsTo('wake.resume'), hasLength(1));
     },
   );
 

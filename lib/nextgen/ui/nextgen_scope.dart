@@ -35,7 +35,12 @@ class NgScope extends InheritedWidget {
   final Future<void> Function(HermesProfileChoices choices, String? profile)?
   switchProfile;
 
-  final Future<void> Function(HermesProfileChoices, String?, String?)?
+  final Future<void> Function(
+    HermesProfileChoices,
+    String?,
+    String?, {
+    required bool workspace,
+  })?
   openAgent;
   final Future<void> Function(String)? switchOverviewGateway;
 
