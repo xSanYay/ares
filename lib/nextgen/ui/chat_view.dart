@@ -116,6 +116,7 @@ import '../nextgen_preferences.dart';
 import 'agent_profile_grid.dart' show humanizeAgentProfile;
 import 'agent_workspace.dart';
 import 'voice_recording_meter.dart';
+import 'streaming_scroll_physics.dart';
 import '../data/agent_inbox.dart' show AgentInboxItem;
 import 'slash_suggestions.dart';
 import 'widgets.dart';
@@ -3708,6 +3709,9 @@ class _NgChatViewState extends State<NgChatView>
           key: const ValueKey('ng-transcript'),
           controller: _scroll,
           reverse: true,
+          physics: StreamingScrollPhysics(
+            preserveReading: chat.running && !chat.loadingOlder,
+          ),
           padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
           itemCount: items.length + lead + older,
           findChildIndexCallback: (key) => indexOf[key],
