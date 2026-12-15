@@ -7,6 +7,8 @@ class FakeRecorder implements VoiceRecorder {
   bool live = false;
   bool closed = false;
   int deleted = 0;
+  int sendAttempts = 0;
+  bool failPreparation = false;
   int continuations = 0;
   @override
   Future<Duration> get duration async => Duration.zero;
@@ -21,7 +23,12 @@ class FakeRecorder implements VoiceRecorder {
   @override
   Future<String> get path async => '/synthetic/voice.m4a';
   @override
-  Future<String> prepareForSend() => path;
+  Future<String> prepareForSend() async {
+    sendAttempts++;
+    if (failPreparation) throw StateError('Recording unavailable');
+    return path;
+  }
+
   @override
   Future<bool> hasPermission({bool request = false}) async =>
       permissionGate == null ? true : await permissionGate!.future;

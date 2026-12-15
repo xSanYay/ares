@@ -2846,6 +2846,25 @@ class NgChatController extends ChangeNotifier {
   /// message so Retry can send them again. A command's send/skill directive
   /// passes the gateway's [display] line: the bubble shows that, never the
   /// model-facing [text].
+  Future<bool> sendVoiceTranscript(String transcript, String submissionId) {
+    if (running || !draftOwnerCurrent) return Future.value(false);
+    if (items.whereType<NgUserItem>().any(
+      (item) =>
+          item.submissionId == submissionId &&
+          item.failure == null &&
+          !item.pending,
+    )) {
+      return Future.value(true);
+    }
+    items.removeWhere(
+      (item) =>
+          item is NgUserItem &&
+          item.failure != null &&
+          item.submissionId == submissionId,
+    );
+    return send(transcript, submissionId: submissionId);
+  }
+
   Future<bool> send(
     String text, {
     List<AttachmentDraft> attachments = const [],

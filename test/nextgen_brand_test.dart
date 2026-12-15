@@ -324,6 +324,59 @@ void main() {
     variant: TargetPlatformVariant({TargetPlatform.android}),
   );
 
+  testWidgets(
+    'an interrupted voice note can be reopened and previewed',
+    (t) async {
+      final recorder = FakeRecorder();
+      await _app(t, pane: true, recorder: recorder);
+      final mic = find.byKey(const ValueKey('ng-audio-record'));
+      await t.tap(mic);
+      await _frames(t);
+      expect(recorder.live, isTrue);
+
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await _frames(t);
+      expect(recorder.live, isFalse);
+      expect(recorder.draft, isTrue);
+      expect(recorder.deleted, 0);
+
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await _frames(t);
+      await t.tap(mic);
+      await _frames(t);
+      expect(find.text('Recorded'), findsOneWidget);
+      expect(recorder.live, isFalse);
+      await t.tap(find.byTooltip('Play recording'));
+      await _frames(t);
+      expect(recorder.completion, isNotNull);
+      await t.tap(find.byIcon(Icons.close_rounded));
+      await _frames(t);
+      expect(recorder.deleted, 1);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.android}),
+  );
+
+  testWidgets(
+    'a send preparation failure retains the stopped clip for retry',
+    (t) async {
+      final recorder = FakeRecorder()..failPreparation = true;
+      await _app(t, pane: true, recorder: recorder);
+      await t.tap(find.byKey(const ValueKey('ng-audio-record')));
+      await _frames(t);
+      await t.tap(find.byTooltip('Stop recording'));
+      await _frames(t);
+      for (var i = 1; i <= 2; i++) {
+        await t.tap(find.byIcon(Icons.arrow_upward_rounded));
+        await _frames(t);
+        expect(recorder.sendAttempts, i);
+        expect(recorder.draft, isTrue);
+        expect(recorder.deleted, 0);
+        expect(find.byTooltip('Play recording'), findsOneWidget);
+      }
+    },
+    variant: TargetPlatformVariant({TargetPlatform.android}),
+  );
+
   testWidgets('wide sidebar selection leaves landing', (t) async {
     await _app(t, size: const Size(1440, 900));
     expect(find.byType(NgBrandLanding), findsOneWidget);

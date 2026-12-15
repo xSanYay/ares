@@ -1,3 +1,4 @@
+import 'dart:convert';
 // The NextGen chat: Kyllene's transcript (markdown replies with collapsible
 // thinking and tool rows), status line, inline approval/question panel and the
 // pill composer (model chip, dictation, send/stop, steer or queue while busy).
@@ -446,6 +447,9 @@ class _NgChatViewState extends State<NgChatView>
   bool _audioStopped = false;
   bool _audioStopping = false;
   bool _audioCancelled = false;
+  bool _discardAudio = false;
+  bool _playingAudio = false;
+  String? _audioFailure;
   bool _audioLocked = false;
   bool _stopAudioWhenReady = false;
   Timer? _micHold;
@@ -456,11 +460,14 @@ class _NgChatViewState extends State<NgChatView>
   VoiceRecorder? _audioRecorder;
   Stream<double>? _audioLevels;
 
-  void _finishAudio(bool send) {
+  void _finishAudio(bool send, {bool discard = false}) {
     _micHold?.cancel();
     _micPointer = null;
     final action = _audioAction;
-    if (!send && action != null) _audioCancelled = true;
+    if (!send && action != null) {
+      _audioCancelled = true;
+      _discardAudio = _discardAudio || discard;
+    }
     if (action != null && !action.isCompleted) action.complete(send);
   }
 
@@ -490,7 +497,11 @@ class _NgChatViewState extends State<NgChatView>
     _micPointer = null;
     if (!_recordingAudio || _audioLocked) return;
     if (cancelled) {
-      _finishAudio(false);
+      if (_audioReady) {
+        unawaited(_stopAudio());
+      } else {
+        _stopAudioWhenReady = true;
+      }
     } else if (!_micHeld) {
       setState(() => _audioLocked = true);
     } else if (_audioReady) {
@@ -784,6 +795,7 @@ class _NgChatViewState extends State<NgChatView>
     // once another route covers the chat (a pushed page, a sheet, a dialog,
     // a menu), it may not keep a live microphone behind it.
     if (ModalRoute.isCurrentOf(context) == false) {
+      _finishAudio(false);
       _teardownLiveVoice('routeChanged');
     }
   }
@@ -2348,17 +2360,29 @@ class _NgChatViewState extends State<NgChatView>
     if (_preparing || _recordingAudio || _listening) return;
 
     final owner = chat;
+    final gateway = owner.gateway;
     final recorder =
         widget.audioRecorderFactory?.call() ??
-        LocalVoiceRecorder('nextgen-attachment-${const Uuid().v4()}');
+        LocalVoiceRecorder(
+          jsonEncode([
+            'nextgen-voice-note',
+            gateway.connection.id,
+            gateway.connection.dashboardUsername,
+            gateway.profile,
+            owner.draftKey,
+          ]),
+        );
     var action = Completer<bool>();
+    final submissionId = const Uuid().v4();
     _audioAction = action;
     _audioRecorder = recorder;
     _audioCancelled = false;
+    _discardAudio = false;
     _audioLocked = !hold;
     _stopAudioWhenReady = false;
     _focus.unfocus();
     String? transcript;
+    var accepted = false;
     bool canUseRecording() =>
         mounted &&
         identical(owner, chat) &&
@@ -2366,96 +2390,130 @@ class _NgChatViewState extends State<NgChatView>
         !_audioCancelled;
     setState(() {
       _recordingAudio = true;
+      _audioFailure = null;
       _preparing = true;
     });
     try {
-      final readiness = await Future.wait<bool>([
-        _wake.pauseForVoice(waitForGateway: false).then((_) => true),
-        recorder.hasPermission(request: true),
-      ]);
-      if (!mounted || !identical(owner, chat) || action.isCompleted) return;
-      if (!readiness.last) {
-        ngToast(context, ngL.voice_recording_permission);
-        return;
-      }
-      await recorder.start();
-      if (!mounted || !identical(owner, chat) || action.isCompleted) return;
-      setState(() {
-        _audioLevels = recorder.recordingLevels();
-        _audioReady = true;
-      });
-      if (_stopAudioWhenReady) await _stopAudio();
-      while (await action.future && canUseRecording()) {
-        setState(() => _audioReady = false);
-        final path = await recorder.prepareForSend();
-        if (!canUseRecording()) return;
-        if (!await File(path).exists() || await File(path).length() == 0) {
-          if (mounted && canUseRecording()) {
-            ngToast(context, ngL.voice_recording_empty);
-          }
+      final restored = await recorder.restore();
+      if (!mounted || !canUseRecording()) return;
+      if (!restored) {
+        final readiness = await Future.wait<bool>([
+          _wake.pauseForVoice(waitForGateway: false).then((_) => true),
+          recorder.hasPermission(request: true),
+        ]);
+        if (!mounted || !canUseRecording()) return;
+        if (!readiness.last) {
+          ngToast(context, ngL.voice_recording_permission);
           return;
         }
+        await recorder.start();
+        if (!mounted || !canUseRecording()) return;
+      }
+      setState(() {
+        _audioStopped = restored;
+        if (!restored) _audioLevels = recorder.recordingLevels();
+        _audioReady = true;
+      });
+      if (!restored && _stopAudioWhenReady) await _stopAudio();
+      while (await action.future && canUseRecording()) {
+        setState(() {
+          _audioReady = false;
+          _audioFailure = null;
+        });
+        String failure;
         try {
-          transcript = await transcribeVoiceRecording(
-            owner.gateway.dashboard,
+          await recorder.pause();
+          final path = await recorder.prepareForSend();
+          if (!mounted || !canUseRecording()) return;
+          transcript ??= await transcribeVoiceRecording(
+            gateway.dashboard,
             path,
           );
-          break;
-        } on VoiceTranscriptionException {
           if (!mounted || !canUseRecording()) return;
-          ngToast(
-            context,
-            'Hermes could not transcribe the recording. Tap Send to retry.',
-          );
-          action = Completer<bool>();
-          setState(() {
-            _audioAction = action;
-            _audioStopped = true;
-            _audioReady = true;
-          });
+          if (!owner.running) {
+            accepted = await owner.sendVoiceTranscript(
+              transcript,
+              submissionId,
+            );
+            if (accepted) return;
+          }
+          failure = 'Voice message wasn’t confirmed. Tap Send to retry.';
+        } on VoiceTranscriptionException catch (error) {
+          failure = error.noSpeech
+              ? 'Hermes heard no speech. Play the recording to check it.'
+              : 'Hermes could not transcribe the recording. Tap Send to retry.';
+        } catch (_) {
+          failure = 'Could not prepare the recording. Tap Send to retry.';
         }
+        if (!mounted || !canUseRecording()) return;
+        action = Completer<bool>();
+        setState(() {
+          _audioAction = action;
+          _audioFailure = failure;
+          _audioStopped = true;
+          _playingAudio = false;
+          _audioReady = true;
+        });
       }
     } catch (error) {
-      if (mounted) ngToast(context, ngL.ng_couldn_t_prepare_that_file(error));
+      if (mounted && canUseRecording()) {
+        ngToast(context, ngL.ng_couldn_t_prepare_that_file(error));
+      }
     } finally {
       try {
-        await recorder.discard();
+        if (accepted || _discardAudio) await recorder.discard();
       } catch (error) {
-        if (mounted) ngToast(context, ngL.ng_couldn_t_prepare_that_file(error));
-      }
-      try {
-        await recorder.close();
-      } catch (error) {
-        if (mounted) ngToast(context, ngL.ng_couldn_t_prepare_that_file(error));
+        if (mounted && identical(owner, chat)) {
+          ngToast(context, ngL.ng_couldn_t_prepare_that_file(error));
+        }
       } finally {
-        if (mounted) {
-          setState(() {
-            _recordingAudio = false;
-            _audioReady = false;
-            _audioStopped = false;
-            _audioStopping = false;
-            _audioLocked = false;
-            _stopAudioWhenReady = false;
-            _audioAction = null;
-            _audioRecorder = null;
-            _audioLevels = null;
-            _preparing = false;
-          });
-          _syncWakeVoicePause();
+        try {
+          await recorder.close();
+        } catch (error) {
+          if (mounted && canUseRecording()) {
+            ngToast(context, ngL.ng_couldn_t_prepare_that_file(error));
+          }
+        } finally {
+          if (mounted) {
+            setState(() {
+              _recordingAudio = false;
+              _audioReady = false;
+              _audioStopped = false;
+              _audioStopping = false;
+              _audioLocked = false;
+              _playingAudio = false;
+              _stopAudioWhenReady = false;
+              _audioAction = null;
+              _audioRecorder = null;
+              _audioLevels = null;
+              _preparing = false;
+            });
+            _syncWakeVoicePause();
+          }
         }
       }
     }
-    if (transcript != null && canUseRecording()) {
-      if (owner.running) {
-        _setComposer(
-          [
-            _input.text.trim(),
-            transcript,
-          ].where((text) => text.isNotEmpty).join('\n'),
-        );
+  }
+
+  Future<void> _previewVoiceDraft() async {
+    final recorder = _audioRecorder;
+    if (recorder == null) return;
+    final wasPlaying = _playingAudio;
+    setState(() => _playingAudio = !wasPlaying);
+    try {
+      if (wasPlaying) {
+        await recorder.pause();
       } else {
-        await owner.send(transcript);
+        await recorder.play(() {
+          if (mounted && identical(recorder, _audioRecorder)) {
+            setState(() => _playingAudio = false);
+          }
+        });
       }
+    } catch (_) {
+      if (!mounted || !identical(recorder, _audioRecorder)) return;
+      setState(() => _playingAudio = false);
+      ngToast(context, 'Could not play the recording.');
     }
   }
 
@@ -3941,8 +3999,8 @@ class _NgChatViewState extends State<NgChatView>
             children: [
               IconButton(
                 tooltip: ngL.voice_recording_discard,
-                onPressed: _audioAction != null
-                    ? () => _finishAudio(false)
+                onPressed: _audioAction?.isCompleted == false
+                    ? () => _finishAudio(false, discard: true)
                     : null,
                 icon: const Icon(Icons.close_rounded),
               ),
@@ -3950,6 +4008,12 @@ class _NgChatViewState extends State<NgChatView>
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    if (_audioFailure case final failure?)
+                      Text(
+                        failure,
+                        textAlign: TextAlign.center,
+                        style: NgType.caption.copyWith(color: colors.text2),
+                      ),
                     if (active && _audioLevels != null)
                       VoiceRecordingMeter(levels: _audioLevels!),
                     Row(
@@ -3987,6 +4051,18 @@ class _NgChatViewState extends State<NgChatView>
                   ],
                 ),
               ),
+              if (ready && _audioStopped)
+                IconButton(
+                  tooltip: _playingAudio
+                      ? 'Pause recording preview'
+                      : 'Play recording',
+                  onPressed: _previewVoiceDraft,
+                  icon: Icon(
+                    _playingAudio
+                        ? Icons.pause_rounded
+                        : Icons.play_arrow_rounded,
+                  ),
+                ),
               IconButton(
                 tooltip: 'Stop recording',
                 onPressed: ready && !_audioStopped ? _stopAudio : null,

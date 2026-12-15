@@ -25,12 +25,15 @@ Future<String> transcribeVoiceRecording(
       'data:audio/mp4;base64,${base64Encode(bytes)}',
     );
     final transcript = result['transcript'];
-    if (result['ok'] != true ||
-        transcript is! String ||
-        transcript.trim().isEmpty) {
+    if (result['ok'] != true || transcript is! String) {
       throw const VoiceTranscriptionException();
     }
+    if (transcript.trim().isEmpty) {
+      throw const VoiceTranscriptionException(noSpeech: true);
+    }
     return transcript.trim();
+  } on VoiceTranscriptionException {
+    rethrow;
   } catch (_) {
     // Never surface response bodies: provider errors can contain private data.
     // In particular, do not fall back to an external STT service or auto-retry.
@@ -39,5 +42,7 @@ Future<String> transcribeVoiceRecording(
 }
 
 class VoiceTranscriptionException implements Exception {
-  const VoiceTranscriptionException();
+  const VoiceTranscriptionException({this.noSpeech = false});
+
+  final bool noSpeech;
 }
