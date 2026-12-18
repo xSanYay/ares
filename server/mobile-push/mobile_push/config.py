@@ -170,6 +170,33 @@ class Profile:
         allowed = tuple(allowed)
         return Policy(enabled, grants, frozenset(owners), key, subject, allowed)
 
+    def completed_cron_sessions(self, after: tuple[float, str]) -> list[tuple]:
+        """Read finalized agent runs in this profile without modifying Hermes state."""
+        try:
+            with contextlib.closing(
+                sqlite3.connect(
+                    (self.home / "state.db").as_uri() + "?mode=ro", uri=True, timeout=0.1
+                )
+            ) as db:
+                return db.execute(
+                    """
+                    SELECT s.ended_at, s.id, (
+                        SELECT m.content FROM messages AS m
+                        WHERE m.session_id = s.id AND m.role = 'assistant'
+                        ORDER BY m.id DESC LIMIT 1
+                    )
+                    FROM sessions AS s
+                    WHERE s.source = 'cron' AND s.end_reason = 'cron_complete'
+                        AND (s.ended_at, s.id) > (?, ?)
+                    ORDER BY s.ended_at, s.id LIMIT 32
+                    """,
+                    after,
+                ).fetchall()
+        except sqlite3.OperationalError:
+            # Older Hermes databases may lack the cron metadata. A locked
+            # database is retried from the same position on the next poll.
+            return []
+
     def durable(self, session_id: str) -> bool:
         # Never create/open the live state DB for writing, and never infer an alias or parent.
         if not identifier(session_id):

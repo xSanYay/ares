@@ -7,6 +7,7 @@ import json
 import logging
 import sqlite3
 import threading
+import time
 
 from .config import Rejected, identifier
 from .inbox import Inbox
@@ -25,6 +26,7 @@ class Runtime:
         self.sender = sender or Sender()
         self.stopping = threading.Event()
         self.thread = None
+        self._cron_cursor = (time.time(), "")
 
     def initialise(self):
         self.store = Store(self.profile.database)
@@ -43,8 +45,13 @@ class Runtime:
             self.thread.join(timeout=12)
 
     def run(self):
+        next_cron_check = 0.0
         while not self.stopping.is_set():
             try:
+                now = time.monotonic()
+                if now >= next_cron_check:
+                    next_cron_check = now + 10
+                    self._collect_cron_results()
                 worked = self.deliver_one()
             except Exception:
                 # Exception text can contain subscription endpoints/keys: do not log it.
@@ -52,6 +59,35 @@ class Runtime:
                 worked = False
             if not worked:
                 self.stopping.wait(1)
+
+    def _collect_cron_results(self):
+        try:
+            from gateway.response_filters import is_autonomous_silence_response
+        except ImportError:
+            return
+        if not self.profile.policy().enabled:
+            self._cron_cursor = (time.time(), "")
+            return
+        for ended_at, session_id, response in self.profile.completed_cron_sessions(
+            self._cron_cursor
+        ):
+            if self.stopping.is_set():
+                return
+            if (
+                identifier(session_id)
+                and isinstance(response, str)
+                and response.strip()
+                and not is_autonomous_silence_response(response)
+            ):
+                if not self._record(
+                    {
+                        "kind": "turn_done",
+                        "session_id": session_id,
+                        "dedup": json.dumps(["cron_complete", session_id, ended_at]),
+                    }
+                ):
+                    return
+            self._cron_cursor = (ended_at, session_id)
 
     def deliver_one(self):
         assert self.store is not None and self.inbox is not None
@@ -147,7 +183,7 @@ class Runtime:
 
     def _record(self, event):
         if self.stopping.is_set():
-            return
+            return False
         assert self.store is not None and self.inbox is not None
         try:
             policy = self.profile.policy()
@@ -165,8 +201,10 @@ class Runtime:
                     if error.sqlite_errorcode not in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
                         raise
                     self._queue_inbox(event, policy)
+            return True
         except (OSError, ValueError, sqlite3.Error):
             logger.warning("mobile-push observer enqueue unavailable")
+            return False
 
     def _queue_inbox(self, event, policy):
         assert self.store is not None and self.inbox is not None
