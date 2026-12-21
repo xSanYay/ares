@@ -44,8 +44,6 @@ void main() {
           '620e35bd6e6066ee0376391296ff595459584fe135853d8f60434d38693f06cb',
       'test/fixtures/internal_background_messages.json':
           '2fc48814c1cd7b62e9c07fce9356b97163fe63d39ff6de2be04acf7f9411d04a',
-      'ios/Runner/AppDelegate.swift':
-          'a0412eaae369caa211d04002bf2b44d75b140a6dc0d69471cd274490b77ba06f',
     };
     for (final entry in hashes.entries) {
       expect(
@@ -84,14 +82,6 @@ void main() {
         'licenses/hermes-agent-MIT.txt',
         '821556e6336796450ab852d375117b48a4887e71d255794fd6318d99982a5ab6',
         'not application runtime assets',
-      ],
-      'Flutter iOS scaffold — source material': [
-        'ios/Runner/AppDelegate.swift',
-        '559ffa3f75e7402d65a8def9c28389a9b2e6fe42/packages/flutter_tools/templates/app/ios.tmpl/Runner/AppDelegate.swift',
-        'Copyright 2014 The Flutter Authors',
-        'licenses/flutter-BSD-3-Clause.txt',
-        'a598db94b6290ffbe10b5ecf911057b6a943351c727fdda9e5f2891d68700a20',
-        'not compiled into the Android application',
       ],
       'Gradle wrapper — Library build material': [
         'd618c7aceb5c9f139c8c21c2ae6116a7e44e1d2d/gradlew',

@@ -28,30 +28,25 @@ void main() {
     );
   });
 
-  test('iOS and macOS runners install the shared Apple PDF channel', () {
-    for (final platform in [TargetPlatform.iOS, TargetPlatform.macOS]) {
-      expect(
-        attachmentPdfPreviewSupported(platform: platform, isWeb: false),
-        isTrue,
-      );
-    }
+  test('macOS runner installs the shared Apple PDF channel', () {
+    expect(
+      attachmentPdfPreviewSupported(
+        platform: TargetPlatform.macOS,
+        isWeb: false,
+      ),
+      isTrue,
+    );
     final apple = read('apple/AresApple.swift');
     expect(apple, contains('name: "$channel"'));
     expect(apple, contains('import PDFKit'));
     expect(
-      read('ios/Runner/SceneDelegate.swift'),
-      contains('AresAppleChannels(messenger:'),
-    );
-    expect(
       read('macos/Runner/AppDelegate.swift'),
       contains('AresAppleChannels(messenger:'),
     );
-    for (final project in [
-      'ios/Runner.xcodeproj/project.pbxproj',
-      'macos/Runner.xcodeproj/project.pbxproj',
-    ]) {
-      expect(read(project), contains('AresApple.swift in Sources'));
-    }
+    expect(
+      read('macos/Runner.xcodeproj/project.pbxproj'),
+      contains('AresApple.swift in Sources'),
+    );
   });
 
   test('Windows registers the in-process pdfx renderer', () {

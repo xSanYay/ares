@@ -5,7 +5,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  for (final plist in ['ios/Runner/Info.plist', 'macos/Runner/Info.plist']) {
+  for (final plist in ['macos/Runner/Info.plist']) {
     test('$plist names live voice in NSMicrophoneUsageDescription', () {
       final text = File(plist).readAsStringSync();
       final match = RegExp(

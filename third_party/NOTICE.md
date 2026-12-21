@@ -68,23 +68,6 @@ Complete copyright, permission and warranty text: [licenses/hermes-agent-MIT.txt
 Original: <https://github.com/NousResearch/hermes-agent/blob/bf0203a794a07aac3ff764972ab9087baa4e4f4e/LICENSE>.
 Licence SHA-256: `821556e6336796450ab852d375117b48a4887e71d255794fd6318d99982a5ab6`.
 
-## Flutter iOS scaffold — source material
-
-Scope: `ios/Runner/AppDelegate.swift`, a byte-identical copy of Flutter 3.44.0's
-scaffold at
-<https://github.com/flutter/flutter/blob/559ffa3f75e7402d65a8def9c28389a9b2e6fe42/packages/flutter_tools/templates/app/ios.tmpl/Runner/AppDelegate.swift>.
-Source/copy SHA-256:
-`451c6d9ba0a2b3ff43092ea349c60fa79a91f1158b915eb29dbdd357cb95d7b8`.
-This conservative attribution covers that copied scaffold, not a claim that all
-Flutter-generated application code is third-party code. The iOS scaffold is
-**not compiled into the Android application**. Flutter framework/dependency
-notices remain separate.
-
-Copyright 2014 The Flutter Authors. All rights reserved. Licence: BSD-3-Clause.
-Complete copyright, conditions and disclaimer: [licenses/flutter-BSD-3-Clause.txt](licenses/flutter-BSD-3-Clause.txt).
-Original: <https://github.com/flutter/flutter/blob/559ffa3f75e7402d65a8def9c28389a9b2e6fe42/LICENSE>.
-Licence SHA-256: `a598db94b6290ffbe10b5ecf911057b6a943351c727fdda9e5f2891d68700a20`.
-
 ## Gradle wrapper — Library build material
 
 Scope: `gradlew`, `gradlew.bat` and `gradle/wrapper/gradle-wrapper.jar` inside

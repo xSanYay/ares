@@ -103,7 +103,12 @@ jobs:
         with:
           name: unsigned-ares-arm64
 
-      - name: Sign and verify APK
+      - name: Align unsigned APK
+        run: |
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -P 16 -f 4 \
+            app-arm64-v8a-release.apk "$RUNNER_TEMP/ares-aligned.apk"
+
+      - name: Sign APK with the fork keystore
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -118,15 +123,17 @@ jobs:
           trap 'rm -rf -- "$signing_dir"' EXIT
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$signing_dir/ares.keystore"
 
-          tools="$ANDROID_HOME/build-tools/36.0.0"
-          "$tools/zipalign" -P 16 -f 4 app-arm64-v8a-release.apk "$signing_dir/aligned.apk"
           mkdir release-assets
           apk="release-assets/ares-$VERSION-$BUILD_NUMBER-arm64.apk"
-          "$tools/apksigner" sign --ks "$signing_dir/ares.keystore" --ks-key-alias "$KEY_ALIAS" \
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
+            --ks "$signing_dir/ares.keystore" --ks-key-alias "$KEY_ALIAS" \
             --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --v4-signing-enabled false \
-            --out "$apk" "$signing_dir/aligned.apk"
-          env -u KEYSTORE_BASE64 -u STORE_PASSWORD -u KEY_PASSWORD -u KEY_ALIAS \
-            python3 scripts/check_local_apk.py "$apk" "$VERSION" "$BUILD_NUMBER"
+            --out "$apk" "$RUNNER_TEMP/ares-aligned.apk"
+
+      - name: Verify signature, package, ABI and version
+        run: |
+          python3 scripts/check_local_apk.py \
+            "release-assets/ares-$VERSION-$BUILD_NUMBER-arm64.apk" "$VERSION" "$BUILD_NUMBER"
 
       - name: Write update manifest
         run: |

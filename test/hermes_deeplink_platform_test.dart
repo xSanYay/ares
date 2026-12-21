@@ -64,33 +64,19 @@ void main() {
       expect(activity, contains('"com.hermesagent.ares/power"'));
     });
 
-    test('iOS and macOS: CFBundleURLSchemes, shared inbox, both events', () {
-      for (final plist in [
-        'ios/Runner/Info.plist',
-        'macos/Runner/Info.plist',
-      ]) {
-        final text = _read(plist);
-        expect(text, contains('<key>CFBundleURLSchemes</key>'), reason: plist);
-        expect(
+    test('macOS: CFBundleURLSchemes, shared inbox, both events', () {
+      expect(
+        _read('macos/Runner/Info.plist'),
+        matches(
           RegExp(
             r'<key>CFBundleURLSchemes</key>\s*<array>\s*<string>hermes</string>',
-          ).hasMatch(text),
-          isTrue,
-          reason: plist,
-        );
-      }
-      expect(
-        _read('ios/Runner/Info.plist'),
-        matches(RegExp(r'<key>FlutterDeepLinkingEnabled</key>\s*<false/>')),
+          ),
+        ),
       );
       final shared = _read('apple/AresApple.swift');
       expect(shared, contains('"$_channelName"'));
       expect(shared, contains('"getInitialLink"'));
       expect(shared, contains('"onDeepLink"'));
-      final scene = _read('ios/Runner/SceneDelegate.swift');
-      expect(scene, contains('connectionOptions.urlContexts')); // cold
-      expect(scene, contains('openURLContexts')); // warm
-      expect(scene, contains('"com.hermesagent.ares/power"'));
       final appDelegate = _read('macos/Runner/AppDelegate.swift');
       expect(appDelegate, contains('open urls: [URL]'));
       expect(appDelegate, contains('AresProcessRole.isChild'));
