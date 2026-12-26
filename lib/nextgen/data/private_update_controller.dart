@@ -9,7 +9,7 @@ import 'package:http/io_client.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 
-const privateUpdatesFromGitHub = bool.fromEnvironment('ARES_GITHUB_UPDATES');
+enum AresUpdateSource { tailnet, github }
 
 typedef ConfirmAresUpdate = Future<bool> Function(String version, int bytes);
 
@@ -53,10 +53,8 @@ class PrivateUpdateController extends ChangeNotifier {
   bool get ready => _ready;
   double? _progress;
   double? get progress => _progress;
-  String _status = privateUpdatesFromGitHub
-      ? 'Check GitHub Releases for a new version.'
-      : 'Check the private Ares folder on Tailscale.';
-  String get status => _status;
+  String? _status;
+  String? get status => _status;
 
   static http.Client _directClient() => IOClient(
     HttpClient()
@@ -107,9 +105,13 @@ class PrivateUpdateController extends ChangeNotifier {
     );
   }
 
-  Future<http.StreamedResponse> _get(http.Client client, Uri uri) async {
+  Future<http.StreamedResponse> _get(
+    http.Client client,
+    Uri uri, {
+    required bool fromGitHub,
+  }) async {
     for (var redirects = 0; redirects <= 4; redirects++) {
-      if (privateUpdatesFromGitHub &&
+      if (fromGitHub &&
           (uri.scheme != 'https' ||
               uri.port != 443 ||
               uri.userInfo.isNotEmpty ||
@@ -122,9 +124,7 @@ class PrivateUpdateController extends ChangeNotifier {
           .timeout(const Duration(seconds: 12));
       if (response.statusCode == HttpStatus.ok) return response;
       final location = response.headers[HttpHeaders.locationHeader];
-      if (!privateUpdatesFromGitHub ||
-          !response.isRedirect ||
-          location == null) {
+      if (!fromGitHub || !response.isRedirect || location == null) {
         break;
       }
       await response.stream.drain<void>().timeout(const Duration(seconds: 10));
@@ -136,24 +136,26 @@ class PrivateUpdateController extends ChangeNotifier {
   Future<String> _sha256(File file) async =>
       (await sha256.bind(file.openRead()).first).toString();
 
-  Future<void> check(Uri gateway, ConfirmAresUpdate confirm) async {
+  Future<void> check(
+    Uri gateway,
+    ConfirmAresUpdate confirm, {
+    required AresUpdateSource source,
+  }) async {
     if (_busy || _ready) return;
+    final fromGitHub = source == AresUpdateSource.github;
     _busy = true;
     _show('Checking for updates…');
     http.Client? client;
     File? partial;
     try {
       client = _createClient();
-      final feed = privateUpdatesFromGitHub
-          ? _githubReleases
-          : await _feed(gateway);
+      final feed = fromGitHub ? _githubReleases : await _feed(gateway);
       final response = await _get(
         client,
         feed.resolve(
-          privateUpdatesFromGitHub
-              ? 'latest/download/ares-update.json'
-              : 'manifest.json',
+          fromGitHub ? 'latest/download/ares-update.json' : 'manifest.json',
         ),
+        fromGitHub: fromGitHub,
       );
       final manifestBytes = <int>[];
       await for (final chunk in response.stream.timeout(
@@ -168,6 +170,7 @@ class PrivateUpdateController extends ChangeNotifier {
       if (data is! Map<String, dynamic>) throw const FormatException();
       final version = data['version'];
       final code = data['versionCode'];
+      final manifestTag = data['tag'];
       final name = data['file'];
       final digest = data['sha256'];
       final size = data['size'];
@@ -184,6 +187,13 @@ class PrivateUpdateController extends ChangeNotifier {
           size <= 0 ||
           size > _limit) {
         throw const FormatException('Invalid update manifest.');
+      }
+      final legacyTag = 'ares-v$version+${code ~/ 10}';
+      final releaseTag = manifestTag ?? legacyTag;
+      if (fromGitHub &&
+          releaseTag != legacyTag &&
+          releaseTag != 'ares-arm64-v$version+${code ~/ 10}') {
+        throw const FormatException('Invalid GitHub release tag.');
       }
       if (code <= await _installedBuild()) {
         _show('Ares is up to date.');
@@ -206,11 +216,8 @@ class PrivateUpdateController extends ChangeNotifier {
         _show('Downloading Ares $version…', progress: 0);
         final download = await _get(
           client,
-          feed.resolve(
-            privateUpdatesFromGitHub
-                ? 'download/ares-v$version+${code ~/ 10}/$name'
-                : name,
-          ),
+          feed.resolve(fromGitHub ? 'download/$releaseTag/$name' : name),
+          fromGitHub: fromGitHub,
         );
         if (download.contentLength != null && download.contentLength != size) {
           throw const FormatException('Wrong APK size.');
@@ -254,7 +261,7 @@ class PrivateUpdateController extends ChangeNotifier {
       }
     } catch (_) {
       _show(
-        privateUpdatesFromGitHub
+        fromGitHub
             ? 'Couldn’t check or download the update from GitHub.'
             : 'Couldn’t check or download the update. Check Tailscale and try again.',
       );

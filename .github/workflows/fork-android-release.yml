@@ -63,7 +63,6 @@ jobs:
           flutter pub get
           flutter build apk --no-pub --release --target-platform android-arm64 \
             --split-per-abi --dart-define=ARES_PRIVATE_UPDATES=true \
-            --dart-define=ARES_GITHUB_UPDATES=true \
             --build-name "$VERSION" --build-number "$BUILD_NUMBER"
 
       - uses: actions/upload-artifact@v7
@@ -83,9 +82,14 @@ jobs:
     permissions:
       actions: read
       contents: read
+    outputs:
+      version: ${{ steps.manifest.outputs.version }}
+      build-number: ${{ steps.manifest.outputs.build-number }}
+      source-sha: ${{ steps.manifest.outputs.source-sha }}
     env:
       VERSION: ${{ needs.build.outputs.version }}
       BUILD_NUMBER: ${{ needs.build.outputs.build-number }}
+      SOURCE_SHA: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -119,7 +123,8 @@ jobs:
             exit 1
           fi
           build_number=$((5054 + $(jq -r '.run_number' <<< "$run")))
-          printf 'VERSION=%s\nBUILD_NUMBER=%s\n' "$version" "$build_number" >> "$GITHUB_ENV"
+          printf 'VERSION=%s\nBUILD_NUMBER=%s\nSOURCE_SHA=%s\n' \
+            "$version" "$build_number" "$source_sha" >> "$GITHUB_ENV"
 
       - uses: actions/setup-java@v6
         with:
@@ -175,8 +180,99 @@ jobs:
             exit 1
           fi
 
+      - name: Write update manifest
+        id: manifest
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          version = os.environ['VERSION']
+          build_number = int(os.environ['BUILD_NUMBER'])
+          apk = Path(f'release-assets/ares-{version}-{build_number}-arm64.apk')
+          size = apk.stat().st_size
+          if not 0 < size <= 160 * 1024 * 1024:
+              raise SystemExit('APK size is outside the updater limit.')
+          with apk.open('rb') as source:
+              sha256 = hashlib.file_digest(source, 'sha256').hexdigest()
+          manifest = {
+              'version': version,
+              'versionCode': build_number * 10 + 2,
+              'tag': f'ares-arm64-v{version}+{build_number}',
+              'file': apk.name,
+              'size': size,
+              'sha256': sha256,
+          }
+          apk.with_name('ares-update.json').write_text(json.dumps(manifest) + '\n')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print(f'version={version}', file=output)
+              print(f'build-number={build_number}', file=output)
+              print(f'source-sha={os.environ["SOURCE_SHA"]}', file=output)
+          PY
+
       - uses: actions/upload-artifact@v7
         with:
           name: ares-arm64
-          path: release-assets/ares-${{ env.VERSION }}-${{ env.BUILD_NUMBER }}-arm64.apk
+          path: |
+            release-assets/ares-${{ env.VERSION }}-${{ env.BUILD_NUMBER }}-arm64.apk
+            release-assets/ares-update.json
           if-no-files-found: error
+
+  publish:
+    needs: sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: ares-arm64-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ares-arm64
+          path: release-assets
+
+      - name: Publish signed APK and manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.sign.outputs.version }}
+          BUILD_NUMBER: ${{ needs.sign.outputs.build-number }}
+          SOURCE_SHA: ${{ needs.sign.outputs.source-sha }}
+        run: |
+          tag="ares-arm64-v$VERSION+$BUILD_NUMBER"
+          latest="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts \
+            --exclude-pre-releases --limit 100 --json isLatest,tagName \
+            --jq '.[] | select(.isLatest) | .tagName')"
+          if [[ "$latest" =~ ^ares-(arm64-)?v[0-9]+\.[0-9]+\.[0-9]+\+([1-9][0-9]*)$ ]] &&
+             (( BUILD_NUMBER < BASH_REMATCH[2] )); then
+            echo "A newer Ares build is already the latest release."
+            exit 0
+          fi
+
+          apk="release-assets/ares-$VERSION-$BUILD_NUMBER-arm64.apk"
+          manifest="release-assets/ares-update.json"
+          tag_refs="$(git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" \
+            "refs/tags/$tag" "refs/tags/$tag^{}")"
+          tag_sha="$(awk 'END {print $1}' <<< "$tag_refs")"
+          if [[ -n "$tag_sha" && "$tag_sha" != "$SOURCE_SHA" ]]; then
+            echo "Existing release tag targets a different commit."
+            exit 1
+          fi
+          if release="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft,targetCommitish,url 2>/dev/null)"; then
+            if [[ "$(jq -r '.targetCommitish' <<< "$release")" != "$SOURCE_SHA" ]]; then
+              echo "Existing release targets a different commit."
+              exit 1
+            fi
+            if [[ "$(jq -r '.isDraft' <<< "$release")" == false ]]; then
+              jq -r '.url' <<< "$release"
+              exit 0
+            fi
+          else
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" \
+              --draft --title "Ares $VERSION ($BUILD_NUMBER)" --notes 'Signed Android ARM64 APK.'
+          fi
+          gh release upload "$tag" "$apk" "$manifest" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest

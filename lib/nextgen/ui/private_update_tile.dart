@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:shad/shad.dart';
 
 import '../data/private_update_controller.dart';
 
@@ -15,7 +16,11 @@ class PrivateUpdateTile extends StatefulWidget {
 }
 
 class _PrivateUpdateTileState extends State<PrivateUpdateTile> {
-  Future<bool> _confirm(String version, int bytes) async {
+  Future<bool> _confirm(
+    AresUpdateSource source,
+    String version,
+    int bytes,
+  ) async {
     if (!mounted) return false;
     final confirmed = await showDialog<bool>(
       context: context,
@@ -23,7 +28,7 @@ class _PrivateUpdateTileState extends State<PrivateUpdateTile> {
         title: Text('Update to Ares $version?'),
         content: Text(
           'Download ${(bytes / (1024 * 1024)).ceil()} MB '
-          '${privateUpdatesFromGitHub ? 'from GitHub' : 'over Tailscale'}.',
+          '${source == AresUpdateSource.github ? 'from GitHub' : 'over Tailscale'}.',
         ),
         actions: [
           TextButton(
@@ -43,27 +48,67 @@ class _PrivateUpdateTileState extends State<PrivateUpdateTile> {
   @override
   Widget build(BuildContext context) {
     final updater = widget.controller ?? PrivateUpdateController.instance;
+    final brightness = Theme.of(context).brightness;
     return ListenableBuilder(
       listenable: updater,
-      builder: (context, _) => ListTile(
-        leading: updater.busy
-            ? SizedBox.square(
-                dimension: 24,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  value: updater.progress,
+      builder: (context, _) {
+        final status = updater.status;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ListTile(
+              leading: updater.busy
+                  ? SizedBox.square(
+                      dimension: 24,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        value: updater.progress,
+                      ),
+                    )
+                  : const Icon(Icons.system_update_outlined),
+              title: Text(
+                updater.ready ? 'Install update' : 'Check for updates',
+              ),
+              subtitle: status == null ? null : Text(status),
+              enabled: !updater.busy,
+              onTap: updater.ready && !updater.busy ? updater.install : null,
+            ),
+            if (!updater.ready)
+              Padding(
+                padding: const EdgeInsetsDirectional.fromSTEB(16, 0, 16, 8),
+                child: ShadTheme(
+                  data: ShadThemeData(brightness: brightness),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _sourceButton(
+                        updater,
+                        AresUpdateSource.tailnet,
+                        'Tailnet',
+                      ),
+                      _sourceButton(updater, AresUpdateSource.github, 'GitHub'),
+                    ],
+                  ),
                 ),
-              )
-            : const Icon(Icons.system_update_outlined),
-        title: Text(updater.ready ? 'Install update' : 'Check for updates'),
-        subtitle: Text(updater.status),
-        enabled: !updater.busy,
-        onTap: updater.busy
-            ? null
-            : updater.ready
-            ? updater.install
-            : () => updater.check(widget.gateway, _confirm),
-      ),
+              ),
+          ],
+        );
+      },
     );
   }
+
+  Widget _sourceButton(
+    PrivateUpdateController updater,
+    AresUpdateSource source,
+    String label,
+  ) => ShadButton.outline(
+    enabled: !updater.busy,
+    onPressed: () => updater.check(
+      widget.gateway,
+      (version, bytes) => _confirm(source, version, bytes),
+      source: source,
+    ),
+    child: Text(label),
+  );
 }

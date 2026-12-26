@@ -73,7 +73,6 @@ class ApkUpdateGuardrailsTest(unittest.TestCase):
         gradle = (ROOT / "android/app/build.gradle.kts").read_text()
         self.assertIn('dartFlag("ARES_PRIVATE_UPDATES")', gradle)
         self.assertIn('require(!privateApkUpdates || (!playBuild && !parked))', gradle)
-        self.assertIn('require(!dartFlag("ARES_GITHUB_UPDATES") || privateApkUpdates)', gradle)
 
     def test_retired_update_strings_are_absent_in_every_locale(self):
         removed_keys = {

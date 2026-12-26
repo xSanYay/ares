@@ -42,9 +42,6 @@ val privateApkUpdates = dartFlag("ARES_PRIVATE_UPDATES")
 require(!privateApkUpdates || (!playBuild && !parked)) {
     "APK updates are available only in the sideloaded phone APK"
 }
-require(!dartFlag("ARES_GITHUB_UPDATES") || privateApkUpdates) {
-    "GitHub updates require the sideloaded APK update installer"
-}
 val parkedPlay = parked && playBuild
 val automotiveCodeOffset = 1_000_000_000
 val maxPlayVersionCode = 2_100_000_000
