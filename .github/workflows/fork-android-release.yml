@@ -5,13 +5,17 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      unsigned_run_id:
+        description: Run ID of an existing unsigned ARM64 APK to sign
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   build:
-    if: github.repository == 'xSanYay/ares' && github.ref == 'refs/heads/main'
+    if: github.repository == 'xSanYay/ares' && github.ref == 'refs/heads/main' && !inputs.unsigned_run_id
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.apk-version.outputs.version }}
@@ -71,8 +75,14 @@ jobs:
 
   sign:
     needs: build
+    if: >-
+      ${{ !cancelled() && github.repository == 'xSanYay/ares' && github.ref == 'refs/heads/main' &&
+      (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.unsigned_run_id != '')) }}
     runs-on: ubuntu-latest
     environment: ares-release
+    permissions:
+      actions: read
+      contents: read
     env:
       VERSION: ${{ needs.build.outputs.version }}
       BUILD_NUMBER: ${{ needs.build.outputs.build-number }}
@@ -80,6 +90,36 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - name: Resolve existing unsigned build
+        if: inputs.unsigned_run_id != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ inputs.unsigned_run_id }}
+        run: |
+          if [[ ! "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Enter the run ID of a completed Ares ARM64 workflow."
+            exit 1
+          fi
+          run_url="repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID"
+          run="$(gh api "$run_url")"
+          jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .path == ".github/workflows/fork-android-release.yml" and
+            .head_repository.full_name == $repo and
+            .head_branch == "main" and .status == "completed"
+          ' <<< "$run" >/dev/null
+          gh api "$run_url/jobs" | jq -e 'any(.jobs[]; .name == "build" and .conclusion == "success")' >/dev/null
+
+          source_sha="$(jq -r '.head_sha' <<< "$run")"
+          version="$(gh api "repos/$GITHUB_REPOSITORY/contents/pubspec.yaml?ref=$source_sha" --jq .content |
+            base64 --decode | sed -nE 's/^version: *([0-9]+\.[0-9]+\.[0-9]+)\+[0-9]+ *$/\1/p')"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Could not read the version of the existing build."
+            exit 1
+          fi
+          build_number=$((5054 + $(jq -r '.run_number' <<< "$run")))
+          printf 'VERSION=%s\nBUILD_NUMBER=%s\n' "$version" "$build_number" >> "$GITHUB_ENV"
 
       - uses: actions/setup-java@v6
         with:
@@ -92,6 +132,8 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: unsigned-ares-arm64
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.unsigned_run_id || github.run_id }}
 
       - name: Align unsigned APK
         run: |
@@ -122,8 +164,16 @@ jobs:
 
       - name: Verify signature, package, ABI and version
         run: |
-          python3 scripts/check_local_apk.py \
-            "release-assets/ares-$VERSION-$BUILD_NUMBER-arm64.apk" "$VERSION" "$BUILD_NUMBER"
+          apk="release-assets/ares-$VERSION-$BUILD_NUMBER-arm64.apk"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          verification_sdk="$RUNNER_TEMP/ares-verification-sdk"
+          mkdir -p "$verification_sdk/build-tools"
+          ln -s "$tools" "$verification_sdk/build-tools/36.0.0"
+          if ! ANDROID_HOME="$verification_sdk" ANDROID_SDK_ROOT="$verification_sdk" \
+            python3 scripts/check_local_apk.py "$apk" "$VERSION" "$BUILD_NUMBER"; then
+            "$tools/apksigner" verify --print-certs "$apk"
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v7
         with:
