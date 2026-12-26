@@ -33,9 +33,9 @@ class ReleaseCandidateMaterialsTest(unittest.TestCase):
         self.assertTrue(self.version)  # dynamic current version
         self.assertTrue(self.base > 3029)  # dynamic base
         readme = (ROOT / "README.md").read_text()
-        self.assertIn("Hermes Agent", readme)
-        self.assertIn("xSanYay/ares/actions/workflows/fork-android-release.yml", readme)
-        self.assertIn("`ares-arm64`", readme)
+        self.assertEqual(
+            readme.strip(), "[Ares releases](https://github.com/xSanYay/ares/releases)"
+        )
         patch_notes_path = ROOT / f"docs/releases/{self.version}.md"
         if patch_notes_path.exists():
             patch_notes = patch_notes_path.read_text()
