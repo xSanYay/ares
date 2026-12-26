@@ -3,12 +3,17 @@
 set -euo pipefail
 
 background=false
-if [[ ${1:-} == --background ]]; then
-  background=true
+publish_args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --background) background=true ;;
+    --publish) publish_args=(--publish) ;;
+    *) break ;;
+  esac
   shift
-fi
+done
 if [[ $# != 2 || ! $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! $2 =~ ^[1-9][0-9]{0,8}$ ]]; then
-  echo "Usage: $0 [--background] VERSION BUILD_NUMBER (example: 5.0.6 5006)" >&2
+  echo "Usage: $0 [--background] [--publish] VERSION BUILD_NUMBER (example: 5.0.6 5006)" >&2
   exit 2
 fi
 version=$1
@@ -39,7 +44,7 @@ mkdir -p -- "$out"
 if "$background"; then
   unit="ares-apk-$version-$build_number"
   systemd-run --user --collect --unit="$unit" --setenv="ARES_BUILD_TOOLS=$ARES_BUILD_TOOLS" \
-    "$PWD/scripts/build_local_apk.sh" "$version" "$build_number"
+    "$PWD/scripts/build_local_apk.sh" "${publish_args[@]}" "$version" "$build_number"
   echo "APK on success: $apk"
   echo "Build log: journalctl --user -u $unit"
   exit
@@ -60,3 +65,6 @@ cp -- build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "$stage/candidate.
 python3 scripts/check_local_apk.py "$stage/candidate.apk" "$version" "$build_number"
 mv -- "$stage/candidate.apk" "$apk"
 printf 'Saved verified APK: %s\n' "$apk"
+if (( ${#publish_args[@]} )); then
+  python3 scripts/private_apk_feed.py publish "$apk" "$version" "$build_number"
+fi
