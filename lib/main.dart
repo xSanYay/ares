@@ -19,6 +19,8 @@ import 'core/services/config_backup.dart';
 import 'core/services/config_backup_io.dart';
 import 'core/services/config_backup_service.dart';
 import 'core/services/connection_keepalive_service.dart';
+import 'core/services/cron_notification_worker.dart';
+import 'core/services/screenshot_analysis_worker.dart';
 import 'core/services/connection_manager.dart';
 import 'core/services/desktop_gateway_client.dart';
 import 'core/services/gateway_headers.dart';
@@ -73,6 +75,18 @@ import 'nextgen/ui/connect_screen.dart';
 import 'nextgen/nextgen_l10n.dart';
 import 'nextgen/nextgen_preferences.dart';
 import 'nextgen/theme/nextgen_theme.dart';
+
+@pragma('vm:entry-point')
+Future<void> aresCronNotificationWorker() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await runCronNotificationWorker();
+}
+
+@pragma('vm:entry-point')
+Future<void> aresScreenshotAnalysisWorker() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await runScreenshotAnalysisWorker();
+}
 
 void main([List<String> args = const []]) {
   WidgetsFlutterBinding.ensureInitialized();
@@ -1792,8 +1806,12 @@ class HomeScreenState extends State<HomeScreen> {
     super.initState();
     _refresh();
     widget.shareIntents?.pendingShare.addListener(_onSharedText);
+    widget.shareIntents?.pendingAssistant.addListener(_onClassicAssistant);
     widget.launchIntents?.pendingQuickChat.addListener(_onQuickChat);
+    widget.launchIntents?.pendingWidgetTarget.addListener(_onClassicWidget);
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _onClassicWidget();
+      _onClassicAssistant();
       _onSharedText();
       _onQuickChat();
     });
@@ -1805,6 +1823,62 @@ class HomeScreenState extends State<HomeScreen> {
         .where((connection) => connection.id == lastId)
         .firstOrNull;
     return preferred ?? (_connections.length == 1 ? _connections.single : null);
+  }
+
+  // The Classic root may already host the compact agent interface. Give
+  // that route a private bridge so screen drafts never enter Classic shares.
+  AndroidShareIntentService? _agentBridge;
+
+  AndroidLaunchIntentService? _agentLaunchBridge;
+
+  void _onClassicWidget() {
+    final pending = widget.launchIntents?.pendingWidgetTarget;
+    final target = pending?.value;
+    if (!mounted || target == null) return;
+    pending!.value = null;
+    final connection = _connections
+        .where((row) => row.id == target.connection)
+        .firstOrNull;
+    if (connection == null || !connection.singleLogin) return;
+    final bridge = _agentLaunchBridge;
+    if (bridge != null) {
+      bridge.pendingWidgetTarget.value = target;
+      return;
+    }
+    _autoNavigated = true;
+    _navigateToWorkspace(
+      connection,
+      rememberLastUsed: false,
+      widgetTarget: target,
+    );
+  }
+
+  void _onClassicAssistant() {
+    final service = widget.shareIntents;
+    final draft = service?.pendingAssistant.value;
+    if (!mounted || service == null || draft == null) return;
+    service.pendingAssistant.value = null;
+    final bridge = _agentBridge;
+    if (bridge != null) {
+      bridge.pendingAssistant.value = draft;
+      return;
+    }
+    final primary = GatewayFleet.primaryId(widget.connManager, _connections);
+    final connection =
+        _connections.where((c) => c.id == primary).firstOrNull ??
+        _connectionForExternalAction();
+    if (connection == null || !connection.singleLogin) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Connect a gateway with Personal to use the screen assistant.',
+          ),
+        ),
+      );
+      return;
+    }
+    _autoNavigated = true;
+    _navigateToWorkspace(connection, rememberLastUsed: false, assistant: draft);
   }
 
   void _onSharedText() {
@@ -1828,7 +1902,9 @@ class HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     widget.shareIntents?.pendingShare.removeListener(_onSharedText);
+    widget.shareIntents?.pendingAssistant.removeListener(_onClassicAssistant);
     widget.launchIntents?.pendingQuickChat.removeListener(_onQuickChat);
+    widget.launchIntents?.pendingWidgetTarget.removeListener(_onClassicWidget);
     super.dispose();
   }
 
@@ -1844,7 +1920,9 @@ class HomeScreenState extends State<HomeScreen> {
   void _maybeAutoNavigate() {
     // The share listener owns this route so the regular last-connection
     // auto-navigation cannot stack a second Workspace above the shared draft.
-    if (widget.shareIntents?.pendingShare.value != null ||
+    if (widget.launchIntents?.pendingWidgetTarget.value != null ||
+        widget.shareIntents?.pendingAssistant.value != null ||
+        widget.shareIntents?.pendingShare.value != null ||
         widget.launchIntents?.pendingQuickChat.value == true) {
       return;
     }
@@ -1866,12 +1944,18 @@ class HomeScreenState extends State<HomeScreen> {
   void _navigateToWorkspace(
     SavedConnection conn, {
     bool rememberLastUsed = true,
+    AndroidSharePayload? assistant,
+    AndroidWidgetTarget? widgetTarget,
   }) {
     if (rememberLastUsed) {
       widget.connManager.prefs.setString(_lastConnectionKey, conn.id);
     }
-    final sharedPayload = widget.shareIntents?.takePendingShare();
+    final sharedPayload = assistant == null && widgetTarget == null
+        ? widget.shareIntents?.takePendingShare()
+        : null;
     final initialQuickChat =
+        assistant == null &&
+        widgetTarget == null &&
         widget.launchIntents?.takePendingQuickChat() == true &&
         sharedPayload == null;
     final useAgentHome =
@@ -1879,9 +1963,19 @@ class HomeScreenState extends State<HomeScreen> {
         conn.singleLogin &&
         sharedPayload == null &&
         !initialQuickChat;
-    Navigator.push(
+    final bridge = useAgentHome ? AndroidShareIntentService() : null;
+    final launch = useAgentHome ? AndroidLaunchIntentService() : null;
+    if (launch != null) {
+      launch.pendingWidgetTarget.value = widgetTarget;
+      _agentLaunchBridge = launch;
+    }
+    if (bridge != null) {
+      bridge.pendingAssistant.value = assistant;
+      _agentBridge = bridge;
+    }
+    Navigator.push<void>(
       context,
-      MaterialPageRoute(
+      MaterialPageRoute<void>(
         builder: (context) => useAgentHome
             ? NgLocalizationScope(
                 child: Theme(
@@ -1892,6 +1986,8 @@ class HomeScreenState extends State<HomeScreen> {
                   child: NextGenHome(
                     connManager: widget.connManager,
                     initialConnectionId: conn.id,
+                    shareIntents: bridge,
+                    launchIntents: launch,
                   ),
                 ),
               )
@@ -1903,7 +1999,10 @@ class HomeScreenState extends State<HomeScreen> {
                 sessionsRefreshInterval: const Duration(seconds: 10),
               ),
       ),
-    );
+    ).whenComplete(() {
+      if (identical(_agentBridge, bridge)) _agentBridge = null;
+      if (identical(_agentLaunchBridge, launch)) _agentLaunchBridge = null;
+    });
   }
 
   Future<void> _showAddDialog() async {

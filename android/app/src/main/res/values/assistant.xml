@@ -1,0 +1,3 @@
+<resources>
+    <bool name="ares_assistant_available">false</bool>
+</resources>

@@ -14,7 +14,7 @@ import 'package:http/testing.dart';
 const demoConnectionId = 'demo';
 const demoModel = 'gpt-5';
 
-SavedConnection demoConnection() => SavedConnection(
+SavedConnection demoConnection({String? profile}) => SavedConnection(
   id: demoConnectionId,
   label: 'My gateway',
   host: 'gateway.example.com',
@@ -25,6 +25,7 @@ SavedConnection demoConnection() => SavedConnection(
   dashboardProxied: true,
   singleLogin: true,
   signInMethod: 'none',
+  gatewayProfile: profile,
 );
 
 double _epoch(DateTime time) => time.millisecondsSinceEpoch / 1000.0;
@@ -127,11 +128,11 @@ class DemoApi extends DashboardApiClient {
 
 /// A connected gateway answering from memory.
 class DemoGateway extends NextGenGateway {
-  DemoGateway(DateTime now, {this.withProjects = false})
+  DemoGateway(DateTime now, {this.withProjects = false, String? profile})
     : super(
-        demoConnection(),
+        demoConnection(profile: profile),
         dashboard: DashboardClient.fromConnection(
-          demoConnection(),
+          demoConnection(profile: profile),
           httpClient: _demoHttp(),
         ),
       ) {

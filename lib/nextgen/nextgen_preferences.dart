@@ -22,6 +22,12 @@ typedef NgOpenRequest = ({String connectionId, String sessionId});
 /// NextGen switches to the connection, opens the chat and clears it.
 final ValueNotifier<NgOpenRequest?> nextGenOpenRequest = ValueNotifier(null);
 
+/// A launcher widget row for the gateway and profile already on screen.
+final nextGenWidgetChat =
+    ValueNotifier<({String connectionId, String? profile, String sessionId})?>(
+      null,
+    );
+
 /// Set by the app root when something owned by a connection (a quick-entry
 /// hand-back waiting in the deep-link service) must be shown there: NextGen
 /// switches to that connection and clears it. Its main page then consumes
@@ -101,6 +107,7 @@ class NextGenLook extends ChangeNotifier {
   /// Soft coloured light behind the top of each screen.
   bool glow = true;
   NgProfileUnreadGlow profileUnreadGlow = NgProfileUnreadGlow.soft;
+  bool showFileChanges = false;
   NgComposerLayout composerLayout = NgComposerLayout.compact;
 
   void _apply(void Function() change) {
@@ -118,6 +125,7 @@ abstract final class NextGenPreferences {
   static const _monochromeDefaultKey = 'nextgen_monochrome_default_applied';
   static const glowKey = 'nextgen_glow';
   static const profileUnreadGlowKey = 'nextgen_profile_unread_glow';
+  static const showFileChangesKey = 'nextgen_show_file_changes';
   static const composerLayoutKey = 'nextgen_composer_layout';
   static const starredModelsKey = 'nextgen_starred_models';
   static const recentModelsKey = 'nextgen_recent_models';
@@ -188,6 +196,7 @@ abstract final class NextGenPreferences {
       'ring' => NgProfileUnreadGlow.ring,
       _ => NgProfileUnreadGlow.soft,
     };
+    look.showFileChanges = prefs.getBool(showFileChangesKey) ?? false;
     look.composerLayout = prefs.getString(composerLayoutKey) == 'spacious'
         ? NgComposerLayout.spacious
         : NgComposerLayout.compact;
@@ -252,6 +261,15 @@ abstract final class NextGenPreferences {
     await prefs.setString(profileUnreadGlowKey, value.name);
   }
 
+  static Future<void> setShowFileChanges(
+    SharedPreferences prefs,
+    bool value,
+  ) async {
+    final look = NextGenLook.instance;
+    look._apply(() => look.showFileChanges = value);
+    await prefs.setBool(showFileChangesKey, value);
+  }
+
   static Future<void> setComposerLayout(
     SharedPreferences prefs,
     NgComposerLayout value,
@@ -293,6 +311,20 @@ abstract final class NextGenPreferences {
 
   /// The chat NextGen last had open for this connection/profile, reopened on
   /// launch. Null (the gateway server default) has its own profile key.
+  static String askHermesProfile(
+    SharedPreferences prefs,
+    String connectionId,
+  ) =>
+      prefs.getString('nextgen.ask_hermes_profile.$connectionId') ?? 'personal';
+
+  static Future<void> setAskHermesProfile(
+    SharedPreferences prefs,
+    String connectionId,
+    String profile,
+  ) async {
+    await prefs.setString('nextgen.ask_hermes_profile.$connectionId', profile);
+  }
+
   static String? lastSession(
     SharedPreferences prefs,
     String connectionId, {

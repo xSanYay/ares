@@ -23,6 +23,7 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'connection_manager.dart';
+import 'connection_mutation_barrier.dart';
 import 'desktop_gateway_client.dart';
 
 /// A user's choice for one provider.
@@ -277,6 +278,7 @@ class ModelPickerInventory {
     required this.options,
     required this.explicitFilterConfirmed,
     required this.providers,
+    required this.complete,
   });
 
   /// Builds the inventory from an answer. [explicitSlugs], when the dashboard
@@ -286,6 +288,7 @@ class ModelPickerInventory {
     Map<String, dynamic> options, {
     required bool explicitFilterConfirmed,
     Set<String>? explicitSlugs,
+    bool complete = true,
   }) {
     final providers = <ModelPickerProvider>[];
     final seen = <String>{};
@@ -317,6 +320,7 @@ class ModelPickerInventory {
       options: options,
       explicitFilterConfirmed: explicitFilterConfirmed,
       providers: List.unmodifiable(providers),
+      complete: complete,
     );
   }
 
@@ -326,6 +330,7 @@ class ModelPickerInventory {
 
   /// True only when the dashboard declares `explicit_only` support.
   final bool explicitFilterConfirmed;
+  final bool complete;
 
   final List<ModelPickerProvider> providers;
 
@@ -404,6 +409,127 @@ class ModelPickerSource {
   final Future<bool> Function() confirmExplicitOnly;
 }
 
+/// Stores only picker display data, scoped to the saved gateway, endpoint,
+/// profile, and inventory variant. A refresh replaces the last good snapshot.
+abstract final class ModelPickerInventoryCache {
+  static String _accountKey(String id) =>
+      'model_picker_inventory.v1.${Uri.encodeComponent(id)}.';
+
+  static Future<void> forget(SharedPreferences preferences, String id) async {
+    final prefix = _accountKey(id);
+    for (final key in preferences.getKeys().where(
+      (k) => k.startsWith(prefix),
+    )) {
+      await preferences.remove(key);
+    }
+  }
+
+  static String _profileKey(SavedConnection connection) =>
+      '${_accountKey(connection.id)}${Uri.encodeComponent(connection.gatewayProfile ?? '')}.';
+
+  static String _key(
+    SavedConnection connection,
+    ModelPickerVisibility visibility,
+    bool everyProvider,
+  ) {
+    final shown =
+        everyProvider ? <String>[] : visibility.shownProviders.toList()
+          ..sort();
+    return '${_profileKey(connection)}${Uri.encodeComponent(jsonEncode([connection.host, connection.port, connection.useHttps, connection.desktopGatewayUrl, connection.gatewayPrefix, connection.dashboardPrefix, connection.dashboardPortOverride, connection.gatewayProfile, everyProvider, shown]))}';
+  }
+
+  static ModelPickerInventory? read(
+    SharedPreferences prefs,
+    SavedConnection connection,
+    ModelPickerVisibility visibility, {
+    bool everyProvider = false,
+  }) {
+    try {
+      final raw = prefs.getString(_key(connection, visibility, everyProvider));
+      if (raw == null) return null;
+      final snapshot = jsonDecode(raw) as Map<String, dynamic>;
+      return ModelPickerInventory.fromOptions(
+        snapshot['options'] as Map<String, dynamic>,
+        explicitFilterConfirmed: snapshot['confirmed'] == true,
+        explicitSlugs: (snapshot['configured'] as List).cast<String>().toSet(),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<ModelPickerInventory> load(
+    ModelPickerSource source, {
+    required SharedPreferences preferences,
+    required SavedConnection connection,
+    required ModelPickerVisibility visibility,
+    bool everyProvider = false,
+    bool refresh = false,
+    bool Function()? isCurrent,
+  }) async {
+    final epoch = ConnectionMutationBarrier.capture(connection.id);
+    final saved = read(
+      preferences,
+      connection,
+      visibility,
+      everyProvider: everyProvider,
+    );
+    if (!refresh && saved != null) return saved;
+    final inventory = await loadModelPickerInventory(
+      source,
+      visibility: visibility,
+      everyProvider: everyProvider,
+    );
+    if (!inventory.complete ||
+        inventory.options['providers'] is! List ||
+        !ConnectionMutationBarrier.isCurrent(connection.id, epoch) ||
+        isCurrent?.call() == false) {
+      return saved ?? inventory;
+    }
+    final options = {
+      for (final key in ['provider', 'model', 'reasoning_effort'])
+        if (inventory.options[key] is String) key: inventory.options[key],
+      'providers': [
+        for (final row
+            in (inventory.options['providers'] as List? ?? const [])
+                .whereType<Map>())
+          {
+            for (final key in ['slug', 'id', 'name', 'source'])
+              if (row[key] is String) key: row[key],
+            for (final key in [
+              'is_user_defined',
+              'is_current',
+              'authenticated',
+            ])
+              if (row[key] is bool) key: row[key],
+            'models': ModelPickerInventory._modelIds(row['models']),
+            'unavailable_models': ModelPickerInventory._modelIds(
+              row['unavailable_models'],
+            ),
+          },
+      ],
+    };
+    final key = _key(connection, visibility, everyProvider);
+    final savedSuccessfully = await preferences.setString(
+      key,
+      jsonEncode({
+        'options': options,
+        'confirmed': inventory.explicitFilterConfirmed,
+        'configured': inventory.automaticallyConfiguredSlugs.toList(),
+      }),
+    );
+    if (refresh && savedSuccessfully) {
+      final prefix = _profileKey(connection);
+      for (final other in preferences.getKeys().where(
+        (k) => k != key && k.startsWith(prefix),
+      )) {
+        await preferences.remove(other);
+      }
+    }
+    return inventory;
+  }
+}
+
 /// Reads the inventory a picker or the settings page shows.
 ///
 /// The picker read is `explicit_only`. When the dashboard confirmed that
@@ -438,6 +564,7 @@ Future<ModelPickerInventory> loadModelPickerInventory(
   }..remove('');
   final wanted = visibility.shownProviders.difference(explicitSlugs);
   var merged = options;
+  var complete = true;
   if (everyProvider || wanted.isNotEmpty) {
     try {
       final full = await source.fetch(explicitOnly: false);
@@ -468,13 +595,14 @@ Future<ModelPickerInventory> loadModelPickerInventory(
         };
       }
     } catch (_) {
-      // The filtered answer is still a complete, trusted picker inventory.
+      complete = false;
     }
   }
   return ModelPickerInventory.fromOptions(
     merged,
     explicitFilterConfirmed: true,
     explicitSlugs: explicitSlugs,
+    complete: complete,
   );
 }
 

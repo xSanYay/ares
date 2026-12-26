@@ -1,3 +1,4 @@
+import '../render/a2ui_preview.dart';
 import 'package:flutter/material.dart';
 
 import '../theme/hermes_theme.dart';
@@ -42,10 +43,13 @@ class SlashCommandNoticeCard extends StatelessWidget {
             child: Align(
               alignment: Alignment.centerLeft,
               child: SelectionArea(
-                child: Text(
-                  output.isEmpty
-                      ? context.l10n.slash_command_no_output
-                      : output,
+                child: previewCommandOutput(
+                  output,
+                  Text(
+                    output.isEmpty
+                        ? context.l10n.slash_command_no_output
+                        : output,
+                  ),
                 ),
               ),
             ),

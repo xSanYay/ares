@@ -20,6 +20,20 @@ object VoiceDraftMedia {
         val worker = Executors.newSingleThreadExecutor()
         val ui = Handler(Looper.getMainLooper())
         MethodChannel(messenger, "com.hermesagent.hermes_android/voice_draft").setMethodCallHandler { call, result ->
+            if (call.method in setOf("startBackground", "stopBackground", "isRecording", "amplitude")) {
+                try {
+                    val file = owned(context, call.argument<String>("path") ?: "", false)
+                    when (call.method) {
+                        "startBackground" -> VoiceNoteRecordingService.start(context, file, result)
+                        "stopBackground" -> { VoiceNoteRecordingService.stop(file); result.success(null) }
+                        "isRecording" -> result.success(VoiceNoteRecordingService.isRecording(file))
+                        "amplitude" -> result.success(VoiceNoteRecordingService.amplitude(file))
+                    }
+                } catch (_: Exception) {
+                    result.error("voice_capture", "Could not access the voice recording.", null)
+                }
+                return@setMethodCallHandler
+            }
             worker.execute {
                 try {
                     val value: Any = when (call.method) {

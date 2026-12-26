@@ -31,9 +31,16 @@ class AndroidSharePayload {
   final String? text;
   final List<AndroidSharedFile> files;
 
-  const AndroidSharePayload({this.text, this.files = const []});
+  // Only populated by the native one-use assistant handoff, never ACTION_SEND.
+  final bool personalAssistant;
+  const AndroidSharePayload({
+    this.text,
+    this.files = const [],
+    this.personalAssistant = false,
+  });
 
-  bool get isEmpty => (text == null || text!.isEmpty) && files.isEmpty;
+  bool get isEmpty =>
+      !personalAssistant && (text == null || text!.isEmpty) && files.isEmpty;
 
   factory AndroidSharePayload.fromPlatform(Object? raw) {
     if (raw is String) {
@@ -62,6 +69,7 @@ class AndroidSharePayload {
               .toList(growable: false)
         : const <AndroidSharedFile>[];
     return AndroidSharePayload(
+      personalAssistant: raw['personalAssistant'] == true,
       text: textValue == null || textValue.isEmpty ? null : textValue,
       files: files,
     );
@@ -76,6 +84,8 @@ class AndroidShareIntentService {
   final ValueNotifier<AndroidSharePayload?> pendingShare =
       ValueNotifier<AndroidSharePayload?>(null);
 
+  // Keep private screen captures out of ordinary last-used-account routing.
+  final pendingAssistant = ValueNotifier<AndroidSharePayload?>(null);
   bool _initialized = false;
 
   Future<void> initialize() async {
@@ -107,11 +117,16 @@ class AndroidShareIntentService {
   void _publish(Object? raw) {
     final payload = AndroidSharePayload.fromPlatform(raw);
     if (payload.isEmpty) return;
-    pendingShare.value = payload;
+    if (payload.personalAssistant) {
+      pendingAssistant.value = payload;
+    } else {
+      pendingShare.value = payload;
+    }
   }
 
   void dispose() {
     _channel.setMethodCallHandler(null);
     pendingShare.dispose();
+    pendingAssistant.dispose();
   }
 }

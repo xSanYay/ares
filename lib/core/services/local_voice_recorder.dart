@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:crypto/crypto.dart';
@@ -35,6 +36,7 @@ abstract class VoiceRecorder {
 
 class LocalVoiceRecorder implements VoiceRecorder {
   final String identity;
+  final bool backgroundCapture;
   AudioRecorder? _recorder;
   AudioPlayer? _player;
   StreamSubscription<void>? _completion;
@@ -48,6 +50,7 @@ class LocalVoiceRecorder implements VoiceRecorder {
   final Future<Directory> Function() _supportDirectory;
   LocalVoiceRecorder(
     this.identity, {
+    this.backgroundCapture = false,
     Future<Directory> Function()? supportDirectory,
   }) : _supportDirectory = supportDirectory ?? getApplicationSupportDirectory;
 
@@ -97,20 +100,48 @@ class LocalVoiceRecorder implements VoiceRecorder {
     return await file.exists() && await file.length() > 0;
   }
 
+  Future<bool> reattachBackgroundCapture() async {
+    if (!backgroundCapture) return false;
+    _recording = await _captureIsActive();
+    return _recording;
+  }
+
+  Future<bool> _captureIsActive() async =>
+      await _media.invokeMethod<bool>('isRecording', {'path': await path}) ??
+      false;
+
   @override
   Future<void> start() => _serial(_start);
 
   @override
-  Stream<double> recordingLevels() =>
-      _recorder
-          ?.onAmplitudeChanged(const Duration(milliseconds: 100))
-          .map((sample) => sample.current) ??
-      const Stream.empty();
+  Stream<double> recordingLevels() {
+    if (backgroundCapture) {
+      return Stream<void>.periodic(const Duration(milliseconds: 100))
+          .asyncMap(
+            (_) async =>
+                _media.invokeMethod<int>('amplitude', {'path': await path}),
+          )
+          .takeWhile((amplitude) => amplitude != null)
+          .map(
+            (amplitude) =>
+                20 * math.log(math.max(amplitude!, 1) / 32768) / math.ln10,
+          );
+    }
+    return _recorder
+            ?.onAmplitudeChanged(const Duration(milliseconds: 100))
+            .map((sample) => sample.current) ??
+        const Stream.empty();
+  }
 
   Future<void> _start() async {
     if (isParkedAutomotive) throw UnsupportedError('Voice recording disabled');
     if (_activePath == null && await restoreFileExists()) {
       throw StateError('A voice draft already exists.');
+    }
+    if (backgroundCapture) {
+      await _media.invokeMethod<bool>('startBackground', {'path': await path});
+      _recording = true;
+      return;
     }
     await (_recorder ??= AudioRecorder()).start(
       const RecordConfig(
@@ -129,7 +160,13 @@ class LocalVoiceRecorder implements VoiceRecorder {
 
   Future<void> _stop() async {
     if (isParkedAutomotive) return;
-    if (_recording) await _recorder?.stop();
+    if (_recording) {
+      if (backgroundCapture) {
+        await _media.invokeMethod<void>('stopBackground', {'path': await path});
+      } else {
+        await _recorder?.stop();
+      }
+    }
     _recording = false;
     _activePath = null;
     await _recoverContinuation();
@@ -252,6 +289,9 @@ class LocalVoiceRecorder implements VoiceRecorder {
   Future<void> _resumeRecording() async {
     if (isParkedAutomotive) throw UnsupportedError('Voice recording disabled');
     if (_recording) return;
+    if (backgroundCapture) {
+      throw UnsupportedError('Continuing voice notes is unavailable');
+    }
     await _player?.stop();
     await _recoverContinuation();
     if (await duration >= const Duration(minutes: 10)) {
@@ -286,7 +326,15 @@ class LocalVoiceRecorder implements VoiceRecorder {
 
   Future<void> _discard() async {
     try {
-      if (_recording) await _recorder?.stop();
+      if (_recording) {
+        if (backgroundCapture) {
+          await _media.invokeMethod<void>('stopBackground', {
+            'path': await path,
+          });
+        } else {
+          await _recorder?.stop();
+        }
+      }
       _recording = false;
       _activePath = null;
       await _player?.stop();
@@ -309,16 +357,14 @@ class LocalVoiceRecorder implements VoiceRecorder {
   }
 
   @override
-  Future<void> close() => _serial(_close);
-
-  Future<void> _close() async {
-    // Leaving the chat retains its draft but never keeps the microphone open.
-    try {
-      await _stop();
-    } finally {
-      await _completion?.cancel();
-      await _player?.dispose();
-      await _recorder?.dispose();
-    }
-  }
+  Future<void> close({bool keepBackgroundRecording = false}) =>
+      _serial(() async {
+        try {
+          if (!backgroundCapture || !keepBackgroundRecording) await _stop();
+        } finally {
+          await _completion?.cancel();
+          await _player?.dispose();
+          await _recorder?.dispose();
+        }
+      });
 }

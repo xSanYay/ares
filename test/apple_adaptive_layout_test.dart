@@ -206,6 +206,8 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           theme: nextGenTheme(Brightness.light, NextGenLook.instance),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: NgScope(
             connManager: ConnectionManager(prefs),
             gateway: gateway,

@@ -27,7 +27,12 @@ import '../theme/nextgen_theme.dart';
 import 'models_page.dart';
 import 'agent_profile_grid.dart';
 import 'composer_layout.dart';
+import '../../core/utils/adaptive_layout.dart';
 import 'private_update_tile.dart';
+import 'home_widget_settings.dart';
+import 'automatic_screenshot_settings.dart';
+import '../data/home_widget.dart';
+import 'personal_followups_settings.dart';
 import 'nextgen_scope.dart';
 import 'widgets.dart';
 import '../nextgen_l10n.dart';
@@ -104,6 +109,46 @@ class _NgSettingsPageState extends State<NgSettingsPage> {
     });
   }
 
+  Future<void> _chooseAskProfile(NgScope scope) async {
+    final gateway = scope.gateway;
+    List<String> profiles;
+    try {
+      profiles = await gateway.api.listProfiles();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not load profiles.')),
+        );
+      }
+      return;
+    }
+    if (!mounted || !gateway.workspace.isCurrent) return;
+    final current = NextGenPreferences.askHermesProfile(
+      scope.prefs,
+      scope.connection.id,
+    );
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Default Ask Hermes profile'),
+        children: [
+          for (final profile in profiles)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, profile),
+              child: Text(profile == current ? '$profile (selected)' : profile),
+            ),
+        ],
+      ),
+    );
+    if (choice == null || !mounted || !gateway.workspace.isCurrent) return;
+    await NextGenPreferences.setAskHermesProfile(
+      scope.prefs,
+      scope.connection.id,
+      choice,
+    );
+    if (mounted) setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) {
     final scope = NgScope.of(context);
@@ -121,27 +166,54 @@ class _NgSettingsPageState extends State<NgSettingsPage> {
           mode: SettingsMode.nextgen,
           initialCategory: widget.initialCategory,
           initialTarget: widget.initialTarget,
-          homeHeader: NgCard(
-            child: ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.dns_outlined, color: c.accentText),
-              title: Text(scope.connection.label),
-              subtitle: const Text('Connected device'),
-            ),
-          ),
-          extraItems: [
-            if (privateApkUpdates &&
-                !kIsWeb &&
-                defaultTargetPlatform == TargetPlatform.android)
-              SettingsItem(
-                id: 'ng.private-updates',
-                category: SettingsCategory.about,
-                scope: SettingsScope.nextgen,
-                title: (_) => 'Check for updates',
-                builder: (_) => PrivateUpdateTile(
+          homeHeader: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (privateApkUpdates &&
+                  !kIsWeb &&
+                  defaultTargetPlatform == TargetPlatform.android)
+                PrivateUpdateTile(
                   gateway: Uri.parse(scope.gateway.url.canonical),
                 ),
+              if (AresHomeWidget.supported)
+                HomeWidgetSettings(prefs: scope.prefs),
+              if (!isParkedAutomotive &&
+                  !kIsWeb &&
+                  defaultTargetPlatform == TargetPlatform.android)
+                AutomaticScreenshotSettings(
+                  key: ValueKey(conn.id),
+                  account: conn.id,
+                  gateway: conn.label,
+                ),
+              if (privateApkUpdates && conn.singleLogin)
+                PersonalFollowupsSettings(
+                  key: ObjectKey(scope.gateway),
+                  gateway: scope.gateway,
+                ),
+              NgCard(
+                child: ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.dns_outlined, color: c.accentText),
+                  title: Text(scope.connection.label),
+                  subtitle: const Text('Connected device'),
+                ),
               ),
+              const SizedBox(height: 8),
+              NgCard(
+                child: ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.chat_bubble_outline),
+                  title: const Text('Default Ask Hermes profile'),
+                  subtitle: Text(
+                    NextGenPreferences.askHermesProfile(scope.prefs, conn.id),
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _chooseAskProfile(scope),
+                ),
+              ),
+            ],
+          ),
+          extraItems: [
             SettingsItem(
               id: 'ng.theme',
               category: SettingsCategory.appearance,
@@ -330,6 +402,24 @@ class _NgSettingsPageState extends State<NgSettingsPage> {
               ),
             ),
             SettingsItem(
+              id: 'ng.chat.show-file-changes',
+              category: SettingsCategory.chat,
+              scope: SettingsScope.nextgen,
+              title: (_) => 'Show file changes',
+              builder: (_) => ListenableBuilder(
+                listenable: look,
+                builder: (context, _) => NgCard(
+                  child: SwitchListTile(
+                    title: const Text('Show file changes'),
+                    value: look.showFileChanges,
+                    onChanged: (value) => unawaited(
+                      NextGenPreferences.setShowFileChanges(scope.prefs, value),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            SettingsItem(
               id: 'ng.chat.composer-layout',
               category: SettingsCategory.chat,
               scope: SettingsScope.nextgen,
@@ -358,7 +448,13 @@ class _NgSettingsPageState extends State<NgSettingsPage> {
                         ],
                       ),
                       const SizedBox(height: 12),
-                      NgComposerLayoutPreview(layout: look.composerLayout),
+                      NgComposerLayoutPreview(
+                        layout: look.composerLayout,
+                        floating:
+                            conn.singleLogin &&
+                            !isExpandedWindow(context) &&
+                            !isParkedAutomotive,
+                      ),
                     ],
                   ),
                 ),
@@ -405,6 +501,29 @@ class _NgSettingsPageState extends State<NgSettingsPage> {
                       GatewayWakeSettingsPanel(
                         controller: scope.gateway.wakeWord,
                       ),
+                      if (privateApkUpdates &&
+                          !kIsWeb &&
+                          defaultTargetPlatform == TargetPlatform.android)
+                        ListTile(
+                          leading: const Icon(
+                            Icons.screen_search_desktop_outlined,
+                          ),
+                          title: const Text('Screen assistant'),
+                          subtitle: const Text(
+                            'Choose Ares as your digital assistant on Android 12 or later. '
+                            'Hold Home or use your phone’s assistant gesture to review a screen with Personal.',
+                          ),
+                          onTap: () async {
+                            final opened =
+                                await AndroidLaunchIntentService.openAssistantSettings();
+                            if (!opened && context.mounted) {
+                              ngToast(
+                                context,
+                                'Check Default apps in Android Settings. Requires Android 12 or later.',
+                              );
+                            }
+                          },
+                        ),
                       if (!kIsWeb &&
                           defaultTargetPlatform == TargetPlatform.android)
                         ListTile(

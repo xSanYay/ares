@@ -6283,7 +6283,13 @@ class _ChatScreenState extends State<ChatScreen>
           Future<Map<String, dynamic>>.value(const {})
         else
           _client.getSession(widget.session.id),
-        loadModelPickerInventory(source, visibility: visibility),
+        ModelPickerInventoryCache.load(
+          source,
+          preferences: await SharedPreferences.getInstance(),
+          connection: widget.connection,
+          visibility: visibility,
+          isCurrent: () => mounted,
+        ),
       ]);
       sessionOrModelInfo = results[0] as Map<String, dynamic>;
       final inventory = results[1] as ModelPickerInventory;
@@ -7686,6 +7692,31 @@ class _ChatScreenState extends State<ChatScreen>
       throw StateError('undelivered');
     }
     await _sendMessage(textOverride: prompt, hiddenIntent: true);
+  }
+
+  Future<void> _deliverA2uiIntent(String prompt) async {
+    final connection = widget.connection;
+    final session = widget.session.id;
+    bool available() =>
+        mounted &&
+        widget.active &&
+        identical(connection, widget.connection) &&
+        session == widget.session.id &&
+        !_sending &&
+        !_streaming &&
+        !_preparingSend &&
+        !_pendingReattachResync &&
+        !_voiceComposer.listening;
+    if (!available()) throw StateError('undelivered');
+    final receipt = Completer<void>();
+    final sending = _sendMessage(
+      textOverride: prompt,
+      onAccepted: () {
+        if (!receipt.isCompleted) receipt.complete();
+      },
+    );
+    await Future.any([sending, receipt.future]);
+    if (!receipt.isCompleted) throw StateError('undelivered');
   }
 
   Future<void> _submitMessage({
@@ -12419,6 +12450,7 @@ class _ChatScreenState extends State<ChatScreen>
       mediaFilesClient: _newMediaFilesClient,
       readWidgetHtml: _readWidgetHtml,
       onWidgetIntent: _deliverWidgetIntent,
+      onA2uiIntent: _deliverA2uiIntent,
       onReadAloud: isUser || isParkedAutomotive
           ? null
           : () => _readAssistantText(content, announce: true),
@@ -12846,6 +12878,7 @@ class MessageBubble extends StatelessWidget {
   final Object? mediaSourceIdentity;
   final WidgetHtmlReader? readWidgetHtml;
   final Future<void> Function(String prompt)? onWidgetIntent;
+  final Future<void> Function(String prompt)? onA2uiIntent;
 
   const MessageBubble({
     super.key,
@@ -12866,6 +12899,7 @@ class MessageBubble extends StatelessWidget {
     this.showQuickActions = false,
     this.readWidgetHtml,
     this.onWidgetIntent,
+    this.onA2uiIntent,
   });
 
   Future<void> _copyMessage(BuildContext context) async {
@@ -13210,6 +13244,7 @@ class MessageBubble extends StatelessWidget {
             fallback: block,
             readHtml: readWidgetHtml,
             onIntent: onWidgetIntent,
+            onA2uiIntent: onA2uiIntent,
           )
         else
           ...renderProse(block as String),

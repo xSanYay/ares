@@ -1,5 +1,7 @@
 // ignore_for_file: prefer_initializing_formals
 
+import 'model_picker_visibility.dart' show ModelPickerInventoryCache;
+import 'offline_chat_store.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' show Random;
@@ -928,6 +930,8 @@ class ConnectionManager {
           connections: current,
           previousConnections: previousConnections,
         );
+        await OfflineChatStore.forget(id);
+        await ModelPickerInventoryCache.forget(prefs, id);
         // A forgotten single-login gateway also forgets its browser sign-in,
         // unless another saved connection still uses the same dashboard.
         final removed = previousConnections[index];

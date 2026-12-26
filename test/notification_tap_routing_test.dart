@@ -237,13 +237,18 @@ void main() {
         List<(String, String)> lookups,
       ) {
         if (ng) {
-          // NextGen switched to the notification's gateway and opened the
-          // chat, not the last-used gateway's last chat.
+          // NextGen switches to the notification's gateway and remembers the
+          // opened chat under that gateway's saved profile.
           expect(NextGenPreferences.currentConnectionId(manager.prefs), 'beta');
           expect(
-            NextGenPreferences.lastSession(manager.prefs, 'beta'),
+            NextGenPreferences.lastSession(
+              manager.prefs,
+              'beta',
+              profile: 'beta',
+            ),
             'beta-chat',
           );
+          expect(NextGenPreferences.lastSession(manager.prefs, 'beta'), isNull);
           expect(nextGenOpenRequest.value, isNull, reason: 'consumed once');
         } else {
           expect(lookups, [('beta', 'beta-chat')]);
@@ -395,7 +400,11 @@ void main() {
         if (ng) {
           expect(NextGenPreferences.currentConnectionId(manager.prefs), 'beta');
           expect(
-            NextGenPreferences.lastSession(manager.prefs, 'beta'),
+            NextGenPreferences.lastSession(
+              manager.prefs,
+              'beta',
+              profile: 'beta',
+            ),
             'beta-chat',
           );
         } else {

@@ -71,6 +71,48 @@ void main() {
     expect(queue.peekAuto(skipId: queue.entries.first.id)?.text, 'later');
   });
 
+  testWidgets('voice transcripts queue once during a running turn', (
+    tester,
+  ) async {
+    final calls = <Map<String, dynamic>>[];
+    final gateway = _Gateway((method, params) async {
+      calls.add({'method': method, ...params});
+      return {'status': 'queued'};
+    });
+    final chat = NgChatController(gateway, sessionId: 'stored')
+      ..runtimeId = 'rt';
+    addTearDown(() {
+      chat.dispose();
+      gateway.dispose();
+    });
+    await _pumpNextGen(tester, chat, gateway);
+    gateway.debugEmit(
+      StreamEvent(type: 'message.start', data: const {}, sessionId: 'rt'),
+    );
+    await tester.pump();
+    expect(
+      await chat.sendVoiceTranscript('voice follow-up', 'voice-1'),
+      isTrue,
+    );
+    expect(
+      await chat.sendVoiceTranscript('voice follow-up', 'voice-1'),
+      isTrue,
+    );
+    expect(chat.queued.single.text, 'voice follow-up');
+    expect(calls.where((call) => call['method'] == 'prompt.submit'), isEmpty);
+    gateway.debugEmit(
+      StreamEvent(type: 'message.complete', data: const {}, sessionId: 'rt'),
+    );
+    await tester.pump();
+    expect(chat.queued, isEmpty);
+    expect(
+      calls
+          .where((call) => call['method'] == 'prompt.submit')
+          .single['submission_id'],
+      'voice-1',
+    );
+  });
+
   testWidgets('NextGen Stop shows N queued — paused and Resume admits once', (
     tester,
   ) async {

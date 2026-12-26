@@ -198,7 +198,9 @@ Map<String, Rect> _controlRects(WidgetTester tester) {
   final finders = <String, Finder>{
     'attach': find.byTooltip('Attach'),
     'model': find.byKey(const ValueKey('ng-model-picker')),
-    'dictate': find.byTooltip('Dictate'),
+    'microphone': defaultTargetPlatform == TargetPlatform.android
+        ? find.byKey(const ValueKey('ng-audio-record'))
+        : find.byTooltip('Dictate'),
     'send': find.byTooltip('Send'),
     'stop': find.byTooltip('Stop'),
   };
@@ -404,7 +406,7 @@ void main() {
             final field = _editableRect(tester);
             expect(card.overlaps(field), isFalse, reason: '$card vs $field');
             final controls = _controlRects(tester);
-            for (final name in ['attach', 'model', 'dictate', 'send']) {
+            for (final name in ['attach', 'model', 'microphone', 'send']) {
               expect(controls, contains(name));
             }
             for (final MapEntry(key: name, value: rect) in controls.entries) {

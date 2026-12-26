@@ -1,15 +1,23 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <!-- Ares never installs packages. Strip the permission if a dependency declares it. -->
     <uses-permission
         android:name="android.permission.REQUEST_INSTALL_PACKAGES"
         tools:node="remove" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <permission
+        android:name="${applicationId}.permission.SCREENSHOT_INTAKE"
+        android:protectionLevel="signature" />
     <application
         android:label="${appLabel}"
         android:name="${applicationName}"
@@ -66,6 +74,41 @@
                 android:name="flutter_deeplinking_enabled"
                 android:value="false" />
         </activity>
+        <provider
+            android:name=".ScreenshotIntakeProvider"
+            android:authorities="${applicationId}.screenshot_intake"
+            android:exported="true"
+            android:permission="${applicationId}.permission.SCREENSHOT_INTAKE" />
+        <service
+            android:name=".ScreenshotWatchJob"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver android:name=".ScreenshotWatchBootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+        <service
+            android:name=".ScreenshotAnalysisJob"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service
+            android:name=".CronNotificationJob"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service
+            android:name=".PersonalCaptureService"
+            android:enabled="@bool/personal_capture_available"
+            android:exported="true"
+            android:label="@string/personal_capture_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/personal_capture" />
+        </service>
         <service
             android:name=".HermesVolumeShortcutService"
             android:exported="true"
@@ -92,6 +135,10 @@
                 <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
             </intent-filter>
         </service>
+        <service
+            android:name=".VoiceNoteRecordingService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
         <!-- Holds the process at foreground priority while backgrounded so
              the gateway WebSocket heartbeat keeps running (see
              ConnectionKeepAliveService.kt). Started from Dart only while an

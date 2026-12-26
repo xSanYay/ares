@@ -1,17 +1,20 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
 import '../data/agent_avatar_store.dart';
 import '../data/agent_inbox.dart';
+import '../nextgen_l10n.dart';
 import '../theme/nextgen_theme.dart';
 import 'agent_profile_grid.dart';
 import 'nextgen_scope.dart';
 
-/// Keeps the profile switcher below the active chat's composer.
+/// Keeps the active chat full width and puts profile switching in an end drawer.
 class AgentWorkspace extends StatefulWidget {
   const AgentWorkspace({
     super.key,
+    required this.scaffoldKey,
     required this.profile,
     required this.profiles,
     required this.avatars,
@@ -22,6 +25,7 @@ class AgentWorkspace extends StatefulWidget {
     required this.onReadResult,
   });
 
+  final GlobalKey<ScaffoldState> scaffoldKey;
   final String? profile;
   final List<String> profiles;
   final AgentAvatarStore avatars;
@@ -53,128 +57,190 @@ class _AgentWorkspaceState extends State<AgentWorkspace> {
     final unreadProfiles = {
       for (final item in widget.unread) item.profile ?? 'default',
     };
-    final captions = MediaQuery.textScalerOf(context).scale(12);
-    final switcher = SizedBox(
-      key: const ValueKey('ng-workspace-profile-switcher'),
-      height: 52 + 2 * captions * NgType.caption.height!,
-      child: LayoutBuilder(
-        builder: (context, box) {
-          final tileWidth = ((box.maxWidth - 16) / profiles.length)
-              .clamp(48.0, 72.0)
-              .toDouble();
-          final inset = ((box.maxWidth - tileWidth * profiles.length) / 2)
-              .clamp(8.0, double.infinity)
-              .toDouble();
-          return Material(
-            type: MaterialType.transparency,
-            child: ReorderableListView.builder(
-              primary: false,
-              scrollDirection: Axis.horizontal,
-              padding: EdgeInsets.symmetric(horizontal: inset),
-              buildDefaultDragHandles: false,
-              proxyDecorator: (child, _, _) =>
-                  Material(type: MaterialType.transparency, child: child),
-              itemCount: profiles.length,
-              onReorderItem: (from, to) {
-                if (from == to) return;
-                profiles.insert(to, profiles.removeAt(from));
-                final missing = stored.where(
-                  (name) => !available.contains(name),
-                );
-                setState(
-                  () => unawaited(
-                    scope.prefs.setStringList(orderKey, [
-                      ...profiles,
-                      ...missing,
-                    ]),
-                  ),
-                );
-              },
-              itemBuilder: (context, index) {
-                final profile = profiles[index];
-                final selected = profile == widget.profile;
-                final label = humanizeAgentProfile(profile);
-                return ReorderableDelayedDragStartListener(
-                  key: ValueKey(('workspace-profile', profile)),
-                  index: index,
-                  child: SizedBox(
-                    width: tileWidth,
-                    child: Semantics(
-                      button: true,
-                      selected: selected,
-                      child: InkWell(
-                        onTap: selected
-                            ? null
-                            : () => widget.onSelectProfile(profile),
-                        borderRadius: BorderRadius.circular(NgRadii.md),
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(2, 5, 2, 2),
-                          child: Column(
-                            spacing: 3,
-                            children: [
-                              Badge(
-                                isLabelVisible: unreadProfiles.contains(
-                                  profile,
+    void openProfiles() => widget.scaffoldKey.currentState?.openEndDrawer();
+
+    return AgentWorkspaceScope(
+      results: widget.scheduled,
+      unread: {for (final item in widget.unread) item.inboxId},
+      onRead: widget.onReadResult,
+      onOpenProfiles: profiles.isEmpty ? null : openProfiles,
+      child: Scaffold(
+        key: widget.scaffoldKey,
+        backgroundColor: c.background,
+        endDrawer: profiles.isEmpty
+            ? null
+            : Drawer(
+                width: 84,
+                elevation: 0,
+                backgroundColor: Colors.transparent,
+                surfaceTintColor: Colors.transparent,
+                semanticLabel: ngL.ng_profiles,
+                child: SafeArea(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) => Center(
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxHeight: math.min(
+                            constraints.maxHeight * 0.84,
+                            16.0 + profiles.length * 90,
+                          ),
+                          minWidth: constraints.maxWidth,
+                        ),
+                        child: Material(
+                          color: c.surface,
+                          clipBehavior: Clip.antiAlias,
+                          shape: RoundedRectangleBorder(
+                            side: BorderSide(color: c.stroke),
+                            borderRadius:
+                                const BorderRadiusDirectional.horizontal(
+                                  start: Radius.circular(20),
                                 ),
-                                backgroundColor: c.accent,
-                                offset: const Offset(-2, 1),
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: selected ? c.accent : c.stroke,
-                                      width: selected ? 1.5 : 1,
+                          ),
+                          child: ReorderableListView.builder(
+                            key: const ValueKey(
+                              'ng-workspace-profile-switcher',
+                            ),
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            buildDefaultDragHandles: false,
+                            itemCount: profiles.length,
+                            onReorderItem: (from, to) {
+                              if (from == to) return;
+                              profiles.insert(to, profiles.removeAt(from));
+                              setState(
+                                () => unawaited(
+                                  scope.prefs.setStringList(orderKey, [
+                                    ...profiles,
+                                    ...stored.where(
+                                      (name) => !available.contains(name),
+                                    ),
+                                  ]),
+                                ),
+                              );
+                            },
+                            itemBuilder: (context, index) {
+                              final profile = profiles[index];
+                              final selected =
+                                  profile == (widget.profile ?? 'default');
+                              return ReorderableDelayedDragStartListener(
+                                key: ValueKey(('workspace-profile', profile)),
+                                index: index,
+                                child: Semantics(
+                                  selected: selected,
+                                  button: true,
+                                  child: InkWell(
+                                    onTap: () {
+                                      widget.scaffoldKey.currentState
+                                          ?.closeEndDrawer();
+                                      if (!selected) {
+                                        widget.onSelectProfile(profile);
+                                      }
+                                    },
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                        vertical: 8,
+                                      ),
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Stack(
+                                            clipBehavior: Clip.none,
+                                            children: [
+                                              Container(
+                                                padding: const EdgeInsets.all(
+                                                  2,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  shape: BoxShape.circle,
+                                                  border: Border.all(
+                                                    color: selected
+                                                        ? c.accent
+                                                        : Colors.transparent,
+                                                    width: 2,
+                                                  ),
+                                                ),
+                                                child: AgentProfileAvatar(
+                                                  store: widget.avatars,
+                                                  profile: profile,
+                                                  size: 44,
+                                                ),
+                                              ),
+                                              if (unreadProfiles.contains(
+                                                profile,
+                                              ))
+                                                PositionedDirectional(
+                                                  top: 2,
+                                                  end: 2,
+                                                  child: Badge(
+                                                    backgroundColor: c.accent,
+                                                    smallSize: 8,
+                                                  ),
+                                                ),
+                                              if (selected)
+                                                PositionedDirectional(
+                                                  bottom: 0,
+                                                  end: 0,
+                                                  child: DecoratedBox(
+                                                    decoration: BoxDecoration(
+                                                      color: c.accent,
+                                                      shape: BoxShape.circle,
+                                                    ),
+                                                    child: const Padding(
+                                                      padding: EdgeInsets.all(
+                                                        2,
+                                                      ),
+                                                      child: Icon(
+                                                        Icons.check,
+                                                        size: 11,
+                                                        color: Colors.black,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            humanizeAgentProfile(profile),
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                            textAlign: TextAlign.center,
+                                            style: NgType.caption.copyWith(
+                                              color: selected
+                                                  ? c.text
+                                                  : c.text2,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                   ),
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(3),
-                                    child: AgentProfileAvatar(
-                                      store: widget.avatars,
-                                      profile: profile,
-                                      size: 34,
-                                    ),
-                                  ),
                                 ),
-                              ),
-                              Text(
-                                label,
-                                textAlign: TextAlign.center,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: NgType.caption.copyWith(
-                                  color: selected ? c.accentText : c.text2,
-                                  fontWeight: selected
-                                      ? FontWeight.w600
-                                      : FontWeight.w400,
-                                ),
-                              ),
-                            ],
+                              );
+                            },
                           ),
                         ),
                       ),
                     ),
                   ),
-                );
-              },
+                ),
+              ),
+        body:
+            widget.chat ??
+            Stack(
+              children: [
+                const Center(child: Text('Choose a profile')),
+                if (profiles.isNotEmpty)
+                  Align(
+                    alignment: AlignmentDirectional.topEnd,
+                    child: IconButton(
+                      tooltip: ngL.switch_profile,
+                      onPressed: openProfiles,
+                      icon: const Icon(Icons.manage_accounts_outlined),
+                    ),
+                  ),
+              ],
             ),
-          );
-        },
-      ),
-    );
-    return AgentWorkspaceScope(
-      results: widget.scheduled,
-      unread: {for (final item in widget.unread) item.inboxId},
-      onRead: widget.onReadResult,
-      child: Column(
-        children: [
-          Expanded(
-            child: widget.chat ?? const Center(child: Text('Choose a profile')),
-          ),
-          if (profiles.isNotEmpty) ...[
-            Divider(height: 1, thickness: 1, color: c.stroke),
-            switcher,
-          ],
-        ],
       ),
     );
   }
@@ -187,17 +253,21 @@ class AgentWorkspaceScope extends InheritedWidget {
     required this.results,
     required this.unread,
     required this.onRead,
+    this.onOpenProfiles,
     required super.child,
   });
 
   final List<AgentInboxItem> results;
   final Set<String> unread;
   final ValueChanged<AgentInboxItem> onRead;
+  final VoidCallback? onOpenProfiles;
 
   static AgentWorkspaceScope? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<AgentWorkspaceScope>();
 
   @override
   bool updateShouldNotify(AgentWorkspaceScope oldWidget) =>
-      results != oldWidget.results || unread != oldWidget.unread;
+      results != oldWidget.results ||
+      unread != oldWidget.unread ||
+      onOpenProfiles != oldWidget.onOpenProfiles;
 }

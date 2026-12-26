@@ -160,7 +160,9 @@ void main() {
   });
 
   group('coalesced notifications', () {
-    test('streaming deltas do not notify synchronously', () async {
+    testWidgets('streaming deltas coalesce and lifecycle events flush them', (
+      tester,
+    ) async {
       final gateway = NextGenGateway(
         SavedConnection(
           id: 'c1',
@@ -179,23 +181,50 @@ void main() {
         gateway.dispose();
       });
 
-      var notifications = 0;
-      chat.addListener(() => notifications++);
+      final notifications = <String>[];
+      chat.addListener(() {
+        final reply = chat.items.whereType<NgAssistantItem>().lastOrNull;
+        notifications.add(reply?.text ?? '');
+      });
 
-      // Emit several deltas rapidly.
-      for (var i = 0; i < 10; i++) {
+      void emit(String type, [String? text]) {
         gateway.debugEmit(
           StreamEvent(
-            type: 'message.delta',
-            data: {'text': 'chunk$i'},
+            type: type,
+            data: {'text': ?text},
             sessionId: 'rt',
-            seq: i + 1,
           ),
         );
       }
-      // Before the frame callback fires, notifications should be coalesced.
-      // At most 1 notification from the first _changed() scheduling.
-      expect(notifications, lessThanOrEqualTo(1));
+
+      emit('message.start');
+      await tester.idle();
+      expect(notifications, ['']);
+      emit('message.delta', 'one');
+      emit('message.interim', ' two');
+      emit('reasoning.delta', 'reason ');
+      emit('reasoning.delta', 'more');
+      await tester.idle();
+      expect(notifications, ['']);
+      await tester.pump();
+      expect(notifications, ['', 'one two\n\n']);
+      expect(
+        chat.items.whereType<NgAssistantItem>().last.reasoning,
+        'reason more',
+      );
+
+      emit('message.delta', 'three');
+      emit('session.title', 'new title');
+      emit('message.delta', ' four');
+      await tester.idle();
+      expect(notifications, ['', 'one two\n\n', 'one two\n\nthree']);
+      await tester.pump();
+      expect(notifications, [
+        '',
+        'one two\n\n',
+        'one two\n\nthree',
+        'one two\n\nthree four',
+      ]);
     });
   });
 }

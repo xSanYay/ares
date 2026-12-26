@@ -1,3 +1,5 @@
+import '../../core/render/a2ui_preview.dart';
+import '../../core/render/a2ui_report.dart';
 import 'dart:convert';
 // The NextGen chat: Kyllene's transcript (markdown replies with collapsible
 // thinking and tool rows), status line, inline approval/question panel and the
@@ -63,6 +65,7 @@ import '../../core/widgets/prompt_snippet_sheet.dart';
 import '../../core/widgets/resume_session_picker.dart';
 import '../../core/widgets/orphan_draft_recovery.dart';
 import '../../core/widgets/markdown_code_block.dart';
+import '../../core/widgets/report_markdown.dart';
 import '../../core/widgets/media_artifact_card.dart';
 import '../../core/widgets/attachment_audio_preview.dart';
 import '../../core/utils/audio_file_references.dart';
@@ -84,6 +87,7 @@ import '../../core/services/client_direct_voice_speaker.dart';
 import '../../core/services/connection_mutation_barrier.dart';
 import '../../core/services/gateway_wake_word.dart';
 import '../../core/services/gpt_live_conversation.dart';
+import '../../core/services/legal_links.dart';
 import '../../core/services/voice_live_engine.dart';
 import '../../core/services/voice_live_mode.dart';
 import '../../core/services/wake_voice_request.dart';
@@ -115,9 +119,11 @@ import 'composer_layout.dart';
 import '../nextgen_preferences.dart';
 import 'agent_profile_grid.dart' show humanizeAgentProfile;
 import 'agent_workspace.dart';
+import 'scheduled_updates_sheet.dart';
 import 'voice_recording_meter.dart';
-import 'streaming_scroll_physics.dart';
-import '../data/agent_inbox.dart' show AgentInboxItem;
+import 'streaming_transcript_list.dart';
+import '../data/agent_inbox.dart'
+    show AgentInboxItem, ngCronResultBelongsToChat;
 import 'slash_suggestions.dart';
 import 'widgets.dart';
 import '../nextgen_l10n.dart';
@@ -131,6 +137,8 @@ class NgChatView extends StatefulWidget {
     this.onOpenSidebar,
     this.onClose,
     this.agentsHeader,
+    this.agentActivity,
+    this.floatingComposer = false,
     this.onBackToAgents,
     this.sessions,
     this.loadSessions,
@@ -155,6 +163,8 @@ class NgChatView extends StatefulWidget {
   final VoidCallback? onOpenSidebar;
   final VoidCallback? onClose;
   final Widget? agentsHeader;
+  final Widget Function(double detailsHeight)? agentActivity;
+  final bool floatingComposer;
   final VoidCallback? onBackToAgents;
 
   /// The sidebar's list, for a dot on its button while other chats are unread.
@@ -277,6 +287,54 @@ class _NgChatViewState extends State<NgChatView>
     if (!accepted) throw StateError('undelivered');
   }
 
+  Future<void> _deliverA2uiIntent(String prompt) async {
+    final owner = chat;
+    bool available() =>
+        mounted &&
+        identical(owner, chat) &&
+        owner.storedId != null &&
+        !owner.running &&
+        !_listening &&
+        !_recordingAudio &&
+        !_preparing &&
+        owner.draftOwnerCurrent;
+    if (!available() || !await owner.send(prompt)) {
+      throw StateError('undelivered');
+    }
+  }
+
+  Future<void> _submitA2uiCard(
+    int rowId,
+    Map<String, Object> answers,
+    int? index,
+  ) async {
+    final owner = chat;
+    if (!mounted ||
+        owner.storedId == null ||
+        owner.running ||
+        _listening ||
+        _recordingAudio ||
+        _preparing ||
+        !owner.draftOwnerCurrent) {
+      throw StateError('undelivered');
+    }
+    final accepted = await owner.send(
+      'Submitted answers',
+      hidden: true,
+      submissionId: index == null
+          ? 'ares-a2ui:$rowId'
+          : 'ares-a2ui:$rowId:$index',
+      promptParams: {
+        'a2ui_action': {
+          'row_id': rowId,
+          'answers': answers,
+          if (index != null) 'surface_index': index,
+        },
+      },
+    );
+    if (!accepted) throw StateError('undelivered');
+  }
+
   final _input = SlashCommandHighlightController();
   bool _showSessionFiles = false;
   final _promptRecall = ComposerPromptRecall();
@@ -355,7 +413,11 @@ class _NgChatViewState extends State<NgChatView>
     ComposerDraftWriter writer,
     (int, int) revision,
   ) async {
-    if (!chat.isNew || chat.items.isNotEmpty) return;
+    if (!chat.isNew ||
+        chat.startedFreshFromDigest ||
+        chat.items.isNotEmpty ||
+        widget.initialSharedPayload?.personalAssistant == true)
+      return;
     final handle = writer.draftHandle..newChat = true;
     final carried = await ComposerDraftStore.newChatDraftFor(handle);
     if (carried == null ||
@@ -415,8 +477,16 @@ class _NgChatViewState extends State<NgChatView>
   /// card away).
   bool _suggestionsOpen = false;
   final _focus = FocusNode();
+  final _attachmentMenu = MenuController();
+  final _attachmentAnchor = GlobalKey();
+  bool _composerKeyboardWasOpen = false;
+
+  bool get _floatingComposer =>
+      (widget.agentsHeader != null || widget.floatingComposer) &&
+      !isParkedAutomotive;
   final _reader = GlobalKey<TranscriptReaderState>();
   final _scroll = ScrollController();
+  final _subtitleTick = ValueNotifier(0);
   Timer? _ticker;
 
   /// Files picked for the next message.
@@ -444,6 +514,7 @@ class _NgChatViewState extends State<NgChatView>
   VoiceComposerAdapter? _voice;
   bool _listening = false;
   bool _recordingAudio = false;
+  bool _audioAppBackground = false;
   bool _audioReady = false;
   bool _audioStopped = false;
   bool _audioStopping = false;
@@ -452,7 +523,6 @@ class _NgChatViewState extends State<NgChatView>
   bool _playingAudio = false;
   String? _audioFailure;
   bool _audioLocked = false;
-  bool _stopAudioWhenReady = false;
   Timer? _micHold;
   bool _micHeld = false;
   int? _micPointer;
@@ -479,8 +549,6 @@ class _NgChatViewState extends State<NgChatView>
     _micPointer = event.pointer;
     _micOrigin = event.position;
     _micHeld = false;
-    // Classify release as tap or hold without delaying microphone startup.
-    _micHold = Timer(const Duration(milliseconds: 220), () => _micHeld = true);
     unawaited(_recordAudioAttachment(hold: true));
   }
 
@@ -492,23 +560,16 @@ class _NgChatViewState extends State<NgChatView>
     }
   }
 
-  void _micEnd(PointerEvent event, {bool cancelled = false}) {
+  void _micEnd(PointerEvent event) {
     if (event.pointer != _micPointer) return;
     _micHold?.cancel();
     _micPointer = null;
     if (!_recordingAudio || _audioLocked) return;
-    if (cancelled) {
-      if (_audioReady) {
-        unawaited(_stopAudio());
-      } else {
-        _stopAudioWhenReady = true;
-      }
-    } else if (!_micHeld) {
+    if (!_micHeld) {
+      // A release or cancellation during mic startup still counts as a tap.
       setState(() => _audioLocked = true);
     } else if (_audioReady) {
       unawaited(_stopAudio());
-    } else {
-      _stopAudioWhenReady = true;
     }
   }
 
@@ -781,7 +842,9 @@ class _NgChatViewState extends State<NgChatView>
       _maybeLoadOlder();
     });
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (chat.running && mounted) setState(() {});
+      if (chat.running && widget.agentsHeader == null && mounted) {
+        _subtitleTick.value++;
+      }
     });
     _bindLiveEngine();
     // A wake word routed here (a fresh chat, or this profile after a
@@ -796,7 +859,7 @@ class _NgChatViewState extends State<NgChatView>
     // once another route covers the chat (a pushed page, a sheet, a dialog,
     // a menu), it may not keep a live microphone behind it.
     if (ModalRoute.isCurrentOf(context) == false) {
-      _finishAudio(false);
+      if (!_audioAppBackground) _finishAudio(false);
       _teardownLiveVoice('routeChanged');
     }
   }
@@ -1324,6 +1387,7 @@ class _NgChatViewState extends State<NgChatView>
     _readAloud.removeListener(_onReadAloud);
     _readAloud.dispose();
     _ticker?.cancel();
+    _subtitleTick.dispose();
     _input.dispose();
     _slashCatalog.dispose();
     _focus.dispose();
@@ -1343,10 +1407,32 @@ class _NgChatViewState extends State<NgChatView>
   }
 
   @override
+  void didChangeMetrics() {
+    if (!_floatingComposer || !mounted) return;
+    final keyboardIsOpen = View.of(context).viewInsets.bottom > 0;
+    final closed = _composerKeyboardWasOpen && !keyboardIsOpen;
+    _composerKeyboardWasOpen = keyboardIsOpen;
+    if (closed && _input.text.isEmpty && !_attachmentMenu.isOpen) {
+      _focus.unfocus();
+    }
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.detached) {
+    _audioAppBackground =
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached;
+    final recorder = _audioRecorder;
+    if (_audioAppBackground && recorder is! LocalVoiceRecorder) {
       _finishAudio(false);
+    }
+    if (state == AppLifecycleState.resumed &&
+        recorder is LocalVoiceRecorder &&
+        recorder.backgroundCapture &&
+        _audioReady &&
+        !_audioStopped) {
+      unawaited(_syncBackgroundVoiceNote(recorder));
     }
     _wake.setAppForeground(state == AppLifecycleState.resumed);
     if (state != AppLifecycleState.resumed) {
@@ -1409,70 +1495,79 @@ class _NgChatViewState extends State<NgChatView>
     if (mounted && errors.isNotEmpty) ngToast(context, errors.join('\n'));
   }
 
+  List<({String id, String label, IconData icon})> _attachmentOptions({
+    bool offerCapture = false,
+    bool offerVoice = false,
+  }) => [
+    (id: 'camera', label: ngL.ng_camera, icon: Icons.photo_camera_outlined),
+    (id: 'photos', label: ngL.ng_photos, icon: Icons.photo_library_outlined),
+    (id: 'files', label: ngL.ng_files, icon: Icons.attach_file),
+    if (_offersAudioRecording && !isParkedAutomotive)
+      (
+        id: 'dictate',
+        label: ngL.ng_dictate,
+        icon: Icons.keyboard_voice_outlined,
+      ),
+    if (offerVoice)
+      (id: 'voice', label: ngL.voice_live_start, icon: Icons.graphic_eq),
+    if (offerCapture)
+      (
+        id: 'screen',
+        label: ngL.capture_screen_action,
+        icon: Icons.screenshot_monitor_outlined,
+      ),
+    (
+      id: 'snippets',
+      label: context.sharedL10n.composer_snippets,
+      icon: Icons.notes_outlined,
+    ),
+    (id: 'status', label: context.sharedL10n.composer_status, icon: Icons.tune),
+  ];
+
+  Key? _attachmentOptionKey(String id) => switch (id) {
+    'screen' => const Key('ng-attach-capture-screen'),
+    'status' => const ValueKey('ng-composer-status'),
+    _ => null,
+  };
+
   Future<void> _attach() async {
-    // The chat this intake starts in owns its drafts (see [_queueDraft]).
     final owner = chat;
     final offerCapture = await screenCaptureOffered(widget.screenCapture);
-    if (!mounted) return;
-    _imageDraftRevision++;
+    if (!mounted || !identical(owner, chat)) return;
     final c = NgColors.of(context);
+    final options = _attachmentOptions(offerCapture: offerCapture);
     final choice = await showNgSheet<String>(
       context,
-      // Scrolls: at large text on a small phone the rows outgrow the sheet.
       builder: (context) => SafeArea(
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              ListTile(
-                leading: Icon(Icons.photo_library_outlined, color: c.text2),
-                title: Text(ngL.ng_photos),
-                onTap: () => Navigator.pop(context, 'photos'),
-              ),
-              ListTile(
-                leading: Icon(Icons.photo_camera_outlined, color: c.text2),
-                title: Text(ngL.ng_camera),
-                onTap: () => Navigator.pop(context, 'camera'),
-              ),
-              ListTile(
-                leading: Icon(Icons.attach_file, color: c.text2),
-                title: Text(ngL.ng_files),
-                onTap: () => Navigator.pop(context, 'files'),
-              ),
-              if (_offersAudioRecording && !isParkedAutomotive)
+              for (final option in options)
                 ListTile(
-                  leading: Icon(Icons.keyboard_voice_outlined, color: c.text2),
-                  title: Text(ngL.ng_dictate),
-                  onTap: () => Navigator.pop(context, 'dictate'),
+                  key: _attachmentOptionKey(option.id),
+                  leading: Icon(option.icon, color: c.text2),
+                  title: Text(option.label),
+                  subtitle: option.id == 'screen'
+                      ? Text(ngL.capture_screen_help)
+                      : null,
+                  onTap: () => Navigator.pop(context, option.id),
                 ),
-              if (offerCapture)
-                ListTile(
-                  key: const Key('ng-attach-capture-screen'),
-                  leading: Icon(
-                    Icons.screenshot_monitor_outlined,
-                    color: c.text2,
-                  ),
-                  title: Text(ngL.capture_screen_action),
-                  subtitle: Text(ngL.capture_screen_help),
-                  onTap: () => Navigator.pop(context, 'screen'),
-                ),
-              ListTile(
-                leading: Icon(Icons.notes_outlined, color: c.text2),
-                title: Text(context.sharedL10n.composer_snippets),
-                onTap: () => Navigator.pop(context, 'snippets'),
-              ),
-              ListTile(
-                key: const ValueKey('ng-composer-status'),
-                leading: Icon(Icons.tune, color: c.text2),
-                title: Text(context.sharedL10n.composer_status),
-                onTap: () => Navigator.pop(context, 'status'),
-              ),
             ],
           ),
         ),
       ),
     );
-    if (choice == null || !mounted) return;
+    if (choice != null) await _pickAttachment(choice, owner);
+  }
+
+  Future<void> _pickAttachment(String choice, NgChatController owner) async {
+    if (!mounted || !identical(owner, chat)) return;
+    _imageDraftRevision++;
+    if (choice == 'voice') {
+      await _startVoiceConversation();
+      return;
+    }
     if (choice == 'dictate') {
       if (identical(owner, chat) && !_recordingAudio) await _toggleDictation();
       return;
@@ -1611,7 +1706,10 @@ class _NgChatViewState extends State<NgChatView>
   bool _decidingCommand = false;
 
   Future<void> _send() async {
-    if (_decidingCommand || _recordingAudio) return;
+    if (_decidingCommand ||
+        _recordingAudio ||
+        (_showOffline && !chat.gateway.state.isConnected))
+      return;
     final l10n = context.sharedL10n;
     final text = _input.text.trim();
     if (text.isEmpty && _drafts.isEmpty) {
@@ -2357,6 +2455,13 @@ class _NgChatViewState extends State<NgChatView>
     );
   }
 
+  Future<void> _syncBackgroundVoiceNote(LocalVoiceRecorder recorder) async {
+    final active = await recorder.reattachBackgroundCapture();
+    if (!active && mounted && identical(recorder, _audioRecorder)) {
+      setState(() => _audioStopped = true);
+    }
+  }
+
   Future<void> _recordAudioAttachment({bool hold = false}) async {
     if (_preparing || _recordingAudio || _listening) return;
 
@@ -2372,6 +2477,7 @@ class _NgChatViewState extends State<NgChatView>
             gateway.profile,
             owner.draftKey,
           ]),
+          backgroundCapture: true,
         );
     var action = Completer<bool>();
     final submissionId = const Uuid().v4();
@@ -2380,7 +2486,6 @@ class _NgChatViewState extends State<NgChatView>
     _audioCancelled = false;
     _discardAudio = false;
     _audioLocked = !hold;
-    _stopAudioWhenReady = false;
     _focus.unfocus();
     String? transcript;
     var accepted = false;
@@ -2395,9 +2500,12 @@ class _NgChatViewState extends State<NgChatView>
       _preparing = true;
     });
     try {
-      final restored = await recorder.restore();
+      final alreadyRecording =
+          recorder is LocalVoiceRecorder &&
+          await recorder.reattachBackgroundCapture();
+      final restored = !alreadyRecording && await recorder.restore();
       if (!mounted || !canUseRecording()) return;
-      if (!restored) {
+      if (!restored && !alreadyRecording) {
         final readiness = await Future.wait<bool>([
           _wake.pauseForVoice(waitForGateway: false).then((_) => true),
           recorder.hasPermission(request: true),
@@ -2412,10 +2520,33 @@ class _NgChatViewState extends State<NgChatView>
       }
       setState(() {
         _audioStopped = restored;
-        if (!restored) _audioLevels = recorder.recordingLevels();
+        if (!restored) {
+          _audioLevels = recorder.recordingLevels();
+          if (recorder is LocalVoiceRecorder && recorder.backgroundCapture) {
+            _audioLevels = _audioLevels!.transform(
+              StreamTransformer.fromHandlers(
+                handleDone: (sink) {
+                  sink.close();
+                  if (mounted &&
+                      identical(recorder, _audioRecorder) &&
+                      !_audioStopped) {
+                    setState(() => _audioStopped = true);
+                  }
+                },
+              ),
+            );
+          }
+        }
         _audioReady = true;
       });
-      if (!restored && _stopAudioWhenReady) await _stopAudio();
+      // Permission and Android service startup can take longer than a tap.
+      // Count a hold only while the microphone is actually recording.
+      if (!restored && !_audioLocked && _micPointer != null) {
+        _micHold = Timer(
+          const Duration(milliseconds: 220),
+          () => _micHeld = true,
+        );
+      }
       while (await action.future && canUseRecording()) {
         setState(() {
           _audioReady = false;
@@ -2431,13 +2562,8 @@ class _NgChatViewState extends State<NgChatView>
             path,
           );
           if (!mounted || !canUseRecording()) return;
-          if (!owner.running) {
-            accepted = await owner.sendVoiceTranscript(
-              transcript,
-              submissionId,
-            );
-            if (accepted) return;
-          }
+          accepted = await owner.sendVoiceTranscript(transcript, submissionId);
+          if (accepted) return;
           failure = 'Voice message wasn’t confirmed. Tap Send to retry.';
         } on VoiceTranscriptionException catch (error) {
           failure = error.noSpeech
@@ -2469,7 +2595,13 @@ class _NgChatViewState extends State<NgChatView>
         }
       } finally {
         try {
-          await recorder.close();
+          if (recorder is LocalVoiceRecorder) {
+            await recorder.close(
+              keepBackgroundRecording: !mounted && _audioAppBackground,
+            );
+          } else {
+            await recorder.close();
+          }
         } catch (error) {
           if (mounted && canUseRecording()) {
             ngToast(context, ngL.ng_couldn_t_prepare_that_file(error));
@@ -2483,7 +2615,6 @@ class _NgChatViewState extends State<NgChatView>
               _audioStopping = false;
               _audioLocked = false;
               _playingAudio = false;
-              _stopAudioWhenReady = false;
               _audioAction = null;
               _audioRecorder = null;
               _audioLevels = null;
@@ -2673,16 +2804,8 @@ class _NgChatViewState extends State<NgChatView>
             final compactTools =
                 widget.agentsHeader != null || box.maxWidth < 480;
             final radio = compactTools ? compactRadioTool(context) : null;
-            final agentActionStyle = widget.agentsHeader == null
-                ? null
-                : IconButton.styleFrom(
-                    foregroundColor: c.text2,
-                    backgroundColor: c.surface,
-                    side: BorderSide(color: c.stroke),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(NgRadii.md),
-                    ),
-                  );
+            final workspace = AgentWorkspaceScope.maybeOf(context);
+            final openProfiles = workspace?.onOpenProfiles;
             return Scaffold(
               backgroundColor: c.background,
               appBar: AppBar(
@@ -2691,7 +2814,12 @@ class _NgChatViewState extends State<NgChatView>
                 automaticallyImplyLeading: false,
                 centerTitle: widget.agentsHeader != null,
                 leading: widget.onBackToAgents != null
-                    ? BackButton(onPressed: widget.onBackToAgents)
+                    ? IconButton(
+                        key: const ValueKey('ng-back-to-digest'),
+                        tooltip: 'Back to Digest',
+                        icon: const BackButtonIcon(),
+                        onPressed: widget.onBackToAgents,
+                      )
                     : widget.onClose != null
                     ? CloseButton(onPressed: widget.onClose)
                     : widget.onOpenSidebar == null
@@ -2736,12 +2864,15 @@ class _NgChatViewState extends State<NgChatView>
                             overflow: TextOverflow.ellipsis,
                             style: NgType.heading.copyWith(color: c.text),
                           ),
-                          Text(
-                            _subtitle(state),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: NgType.caption.copyWith(
-                              color: state.isConnected ? c.text3 : c.warning,
+                          ValueListenableBuilder(
+                            valueListenable: _subtitleTick,
+                            builder: (context, _, _) => Text(
+                              _subtitle(state),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: NgType.caption.copyWith(
+                                color: state.isConnected ? c.text3 : c.warning,
+                              ),
                             ),
                           ),
                         ],
@@ -2782,7 +2913,6 @@ class _NgChatViewState extends State<NgChatView>
                     ),
                   if (widget.agentsHeader != null && widget.onNewChat != null)
                     IconButton(
-                      style: agentActionStyle,
                       tooltip: ngL.ng_new_chat,
                       icon: const Icon(Icons.edit_square),
                       onPressed: widget.onNewChat,
@@ -2852,16 +2982,27 @@ class _NgChatViewState extends State<NgChatView>
                       listenable: Listenable.merge([_wake, _voiceMode]),
                       builder: (context, _) => PopupMenuButton<String>(
                         key: const ValueKey('chat-tools-menu'),
-                        style: agentActionStyle,
                         tooltip: context.sharedL10n.release_chat_more_tools,
-                        icon: Icon(
-                          widget.agentsHeader == null
-                              ? Icons.widgets_outlined
-                              : Icons.more_vert,
-                        ),
+                        icon: const Icon(Icons.more_vert),
                         onSelected: (tool) async {
+                          if (tool == 'switch-profile') {
+                            openProfiles?.call();
+                            return;
+                          }
                           if (tool == 'chats-sidebar') {
                             widget.onOpenSidebar?.call();
+                            return;
+                          }
+                          if (tool == 'scheduled-updates' &&
+                              workspace != null) {
+                            await showNgScheduledUpdates(
+                              context,
+                              results: profileScheduledUpdates(
+                                workspace.results,
+                                chat.gateway.profile,
+                              ),
+                              onRead: workspace.onRead,
+                            );
                             return;
                           }
                           if (tool == 'chat-find') {
@@ -2930,6 +3071,11 @@ class _NgChatViewState extends State<NgChatView>
                           if (tool == 'history') _openHistory(id);
                         },
                         itemBuilder: (_) => [
+                          if (openProfiles != null)
+                            PopupMenuItem(
+                              value: 'switch-profile',
+                              child: ListTile(title: Text(ngL.switch_profile)),
+                            ),
                           if (widget.agentsHeader != null &&
                               widget.onOpenSidebar != null)
                             PopupMenuItem(
@@ -2939,6 +3085,18 @@ class _NgChatViewState extends State<NgChatView>
                                   Icons.view_sidebar_outlined,
                                 ),
                                 title: Text(ngL.ng_chats),
+                              ),
+                            ),
+                          if (workspace != null &&
+                              profileScheduledUpdates(
+                                workspace.results,
+                                chat.gateway.profile,
+                              ).isNotEmpty)
+                            const PopupMenuItem(
+                              value: 'scheduled-updates',
+                              child: ListTile(
+                                leading: Icon(Icons.schedule),
+                                title: Text('Scheduled updates'),
                               ),
                             ),
                           if (widget.agentsHeader != null &&
@@ -2988,12 +3146,12 @@ class _NgChatViewState extends State<NgChatView>
                                 ),
                               ),
                             ),
-                          if (widget.agentsHeader != null)
+                          if (widget.agentsHeader != null || chat.usage != null)
                             PopupMenuItem(
                               value: 'chat-usage',
                               child: ListTile(
                                 leading: const Icon(Icons.data_usage),
-                                title: const Text('Token usage'),
+                                title: Text(ngL.ng_usage),
                               ),
                             ),
                           if (widget.onOpenCommandPalette != null)
@@ -3055,13 +3213,13 @@ class _NgChatViewState extends State<NgChatView>
                         ],
                       ),
                     ),
-                  if (widget.agentsHeader == null && chat.usage != null)
+                  if (!compactTools && chat.usage != null)
                     IconButton(
                       tooltip: ngL.ng_usage,
                       icon: const Icon(Icons.data_usage),
                       onPressed: _showUsage,
                     ),
-                  if (widget.agentsHeader == null)
+                  if (!compactTools)
                     IconButton(
                       key: const ValueKey('chat-appearance'),
                       tooltip: 'Chat appearance',
@@ -3113,37 +3271,56 @@ class _NgChatViewState extends State<NgChatView>
                       ),
                 child: Column(
                   children: [
-                    if (!state.isConnected &&
-                        (state.phase != NgConnectionPhase.connecting ||
-                            _initialConnectionNotice == null))
+                    if (_showOffline ||
+                        (!state.isConnected &&
+                            (state.phase != NgConnectionPhase.connecting ||
+                                _initialConnectionNotice == null)))
                       _connectionBanner(c, gateway),
                     // The body's real height under the connection banner:
                     // Scaffold has already taken the keyboard off it, so
                     // cards above the composer size from it.
                     Expanded(
-                      child: LayoutBuilder(
-                        builder: (context, body) => Column(
-                          children: [
-                            Expanded(child: _transcript(c)),
-                            // Everything under the transcript shares one
-                            // strip bounded by the body (which the keyboard
-                            // has already shrunk): the cards keep their own
-                            // caps and the composer takes what is left, so
-                            // it is never pushed under the keyboard.
-                            ConstrainedBox(
-                              constraints: BoxConstraints(
-                                maxHeight: ngComposerStripMaxHeight(
-                                  body.maxHeight,
+                      child: NgChatBackdropView(
+                        backdrop: _chatAppearanceStore(context).value.backdrop,
+                        child: LayoutBuilder(
+                          builder: (context, body) {
+                            final transcript = _transcript(c);
+                            final strip = _bottomStrip(
+                              c,
+                              state,
+                              gateway,
+                              body.maxHeight,
+                            );
+                            final maxHeight = ngComposerStripMaxHeight(
+                              body.maxHeight,
+                            );
+                            if (_floatingComposer) {
+                              return CustomMultiChildLayout(
+                                delegate: NgFloatingComposerLayout(maxHeight),
+                                children: [
+                                  LayoutId(
+                                    id: NgFloatingComposerLayout.transcript,
+                                    child: transcript,
+                                  ),
+                                  LayoutId(
+                                    id: NgFloatingComposerLayout.strip,
+                                    child: strip,
+                                  ),
+                                ],
+                              );
+                            }
+                            return Column(
+                              children: [
+                                Expanded(child: transcript),
+                                ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxHeight: maxHeight,
+                                  ),
+                                  child: strip,
                                 ),
-                              ),
-                              child: _bottomStrip(
-                                c,
-                                state,
-                                gateway,
-                                body.maxHeight,
-                              ),
-                            ),
-                          ],
+                              ],
+                            );
+                          },
                         ),
                       ),
                     ),
@@ -3245,6 +3422,15 @@ class _NgChatViewState extends State<NgChatView>
             onAnswer: (result) async =>
                 chat.sendSetupBeat(card.requestId, result),
           ),
+        if (widget.agentActivity case final activity? when available >= 140)
+          activity(
+            ngAboveComposerMaxHeight(
+              context,
+              available: available,
+              fraction: 0.30,
+              withKeyboard: 0.18,
+            ).clamp(0, 210).toDouble(),
+          ),
         if (chat.request != null &&
             chat.request!.kind != NgRequestKind.setupBeat)
           _InputPanel(chat: chat, request: chat.request!, available: available)
@@ -3302,6 +3488,7 @@ class _NgChatViewState extends State<NgChatView>
         .where((session) => session.id == chat.storedId)
         .firstOrNull
         ?.totalTokens;
+    final hasTokenBreakdown = u != null && (u.input > 0 || u.output > 0);
     final c = NgColors.of(context);
     Widget row(String k, String v) => Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
@@ -3328,8 +3515,8 @@ class _NgChatViewState extends State<NgChatView>
                 style: NgType.title.copyWith(color: c.text),
               ),
               const SizedBox(height: 12),
-              if (u == null)
-                if (total != null)
+              if (!hasTokenBreakdown)
+                if (total != null && total > 0)
                   row('Total tokens', ngCompactNumber(total))
                 else
                   Text(
@@ -3337,8 +3524,10 @@ class _NgChatViewState extends State<NgChatView>
                     style: NgType.bodySmall.copyWith(color: c.text2),
                   ),
               if (u != null) ...[
-                row(ngL.ng_input_tokens, ngCompactNumber(u.input)),
-                row(ngL.ng_output_tokens, ngCompactNumber(u.output)),
+                if (hasTokenBreakdown) ...[
+                  row(ngL.ng_input_tokens, ngCompactNumber(u.input)),
+                  row(ngL.ng_output_tokens, ngCompactNumber(u.output)),
+                ],
                 if (u.reasoning > 0)
                   row(ngL.ng_reasoning_tokens, ngCompactNumber(u.reasoning)),
                 if (u.cacheRead > 0)
@@ -3373,8 +3562,32 @@ class _NgChatViewState extends State<NgChatView>
     );
   }
 
+  bool get _showOffline {
+    final gateway = chat.gateway;
+    final phase = gateway.state.phase;
+    return gateway.offlineChats.enabled &&
+        phase != NgConnectionPhase.sessionExpired &&
+        (chat.historyOffline ||
+            !gateway.state.isConnected &&
+                (chat.showingSavedHistory ||
+                    phase == NgConnectionPhase.idle ||
+                    phase == NgConnectionPhase.reconnecting ||
+                    phase == NgConnectionPhase.failed));
+  }
+
   Widget _connectionBanner(NgColors c, NextGenGateway gateway) {
     final state = gateway.state;
+    if (_showOffline) {
+      return NgOfflineBanner(
+        label: chat.items.isNotEmpty
+            ? 'Offline. Showing saved messages.'
+            : 'Offline. You can keep drafting.',
+        onRetry: () {
+          gateway.retry();
+          if (chat.historyOffline) unawaited(chat.open());
+        },
+      );
+    }
     final expired = state.phase == NgConnectionPhase.sessionExpired;
     final failed = state.phase == NgConnectionPhase.failed;
     return Container(
@@ -3613,54 +3826,71 @@ class _NgChatViewState extends State<NgChatView>
     final appearance = _chatAppearanceStore(context).value;
     final deliveries = AgentWorkspaceScope.maybeOf(context);
     final resultsByKey = <String, AgentInboxItem>{};
-    final items = deliveries == null || deliveries.results.isEmpty
-        ? chat.items
-        : _withScheduledDeliveries(deliveries.results, resultsByKey);
+    final source = chat.items;
+    final hasDeliveries = deliveries != null && deliveries.results.isNotEmpty;
+    final items = hasDeliveries
+        ? _withScheduledDeliveries(deliveries.results, resultsByKey)
+        : source;
     if (chat.loadingHistory && chat.items.isEmpty) {
       return const Center(child: CircularProgressIndicator());
     }
-    if (items.isEmpty) {
-      final brand = chat.isNew && chat.historyError == null;
-      return NgChatBackdropView(
-        backdrop: appearance.backdrop,
-        child: LayoutBuilder(
-          builder: (context, box) {
-            final header = brand
-                ? ngChatIdentityHeader(
-                    context,
-                    appearance,
-                    agentName: switch (chat.gateway.profile) {
-                      final profile? => humanizeAgentProfile(profile),
-                      null => 'Hermes',
-                    },
-                    height: box.maxHeight,
-                    textScale: MediaQuery.textScalerOf(context).scale(1),
-                  )
-                : null;
-            return NgEmpty(
-              header: header,
-              icon: Icons.auto_awesome,
-              title: chat.historyError ?? ngL.ng_what_should_we_work_on,
-              titleWidget: chat.canPickProject && chat.historyError == null
-                  ? NgProjectGreeting(chat: chat)
-                  : null,
-              body: chat.historyError == null
-                  ? ngL.ng_ask_hermes_anything_it_can_run
-                  : null,
-            );
-          },
+    if (items.isEmpty && _showOffline && !chat.isNew) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(20),
+          child: Text(
+            'This chat’s messages haven’t been saved on this phone yet.',
+            textAlign: TextAlign.center,
+          ),
         ),
       );
     }
-    final lastUserIndex = chat.items.lastIndexWhere((i) => i is NgUserItem);
-    final sourceIndex = {
-      for (final (index, item) in chat.items.indexed) item.key: index,
-    };
+    if (items.isEmpty) {
+      final brand = chat.isNew && chat.historyError == null;
+      return LayoutBuilder(
+        builder: (context, box) {
+          final header = brand
+              ? ngChatIdentityHeader(
+                  context,
+                  appearance,
+                  agentName: switch (chat.gateway.profile) {
+                    final profile? => humanizeAgentProfile(profile),
+                    null => 'Hermes',
+                  },
+                  height: box.maxHeight,
+                  textScale: MediaQuery.textScalerOf(context).scale(1),
+                )
+              : null;
+          return NgEmpty(
+            header: header,
+            icon: Icons.auto_awesome,
+            title: chat.historyError ?? ngL.ng_what_should_we_work_on,
+            titleWidget: chat.canPickProject && chat.historyError == null
+                ? NgProjectGreeting(chat: chat)
+                : null,
+            body: chat.historyError == null
+                ? ngL.ng_ask_hermes_anything_it_can_run
+                : null,
+          );
+        },
+      );
+    }
+    final lastUserIndex = source.lastIndexWhere((i) => i is NgUserItem);
+    final lastAssistantIndex = source.lastIndexWhere(
+      (i) => i is NgAssistantItem,
+    );
+    final sourceIndex = hasDeliveries
+        ? {for (final (index, item) in source.indexed) item.key: index}
+        : null;
     final lead = chat.running ? 1 : 0;
     final older = chat.hasOlder || chat.loadingOlder ? 1 : 0;
+    const statusKey = ValueKey('ng-transcript-status');
+    const olderKey = ValueKey('ng-loading-older');
     // Stable keys let rows keep their state (open tool rows, thinking) and
     // their place when a reply grows or an earlier page arrives.
     final indexOf = <Object, int>{
+      if (lead == 1) statusKey: 0,
+      if (older == 1) olderKey: items.length + lead,
       for (var i = 0; i < items.length; i++)
         ValueKey(items[i].key): items.length - 1 - i + lead,
     };
@@ -3671,75 +3901,87 @@ class _NgChatViewState extends State<NgChatView>
       });
     }
     final scope = NgScope.of(context);
-    return NgChatBackdropView(
-      backdrop: appearance.backdrop,
-      child: TranscriptReader(
-        key: _reader,
-        owner: chat,
-        scroll: _scroll,
-        reverse: true,
-        storageKey: chat.storedId == null
-            ? null
-            : readingPositionKey(
-                'nextgen',
-                scope.connection.id,
-                scope.gateway.profile,
-                chat.storedId!,
-              ),
-        entries: () => [
-          for (final (i, item) in items.indexed)
-            if (item is NgUserItem ||
-                item is NgAssistantItem ||
-                item is NgNoticeItem ||
-                (item is NgSystemItem && item.kind == NgSystemKind.cron))
-              (
-                id: item.key,
-                index: items.length - 1 - i + lead,
-                text: switch (item) {
-                  NgUserItem() => item.text,
-                  NgAssistantItem() => item.text,
-                  NgNoticeItem() => item.text,
-                  NgSystemItem() => item.body,
-                  _ => '',
-                },
-                prompt: item is NgUserItem,
-              ),
-        ],
-        child: ListView.builder(
-          key: const ValueKey('ng-transcript'),
-          controller: _scroll,
-          reverse: true,
-          physics: StreamingScrollPhysics(
-            preserveReading: chat.running && !chat.loadingOlder,
-          ),
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-          itemCount: items.length + lead + older,
-          findChildIndexCallback: (key) => indexOf[key],
-          itemBuilder: (context, index) {
-            if (chat.running && index == 0) return _statusLine(c);
-            if (older == 1 && index == items.length + lead) {
-              return const Padding(
-                key: ValueKey('ng-loading-older'),
-                padding: EdgeInsets.symmetric(vertical: 16),
-                child: Center(
-                  child: SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                ),
-              );
-            }
-            final i = items.length - 1 - (index - lead);
-            final item = items[i];
-            return KeyedSubtree(
-              key: ValueKey(item.key),
-              child: item is NgSystemItem && item.kind == NgSystemKind.cron
-                  ? _scheduledReply(c, item, deliveries, resultsByKey[item.key])
-                  : _row(c, item, sourceIndex[item.key]!, lastUserIndex),
-            );
-          },
+    return TranscriptReader(
+      key: _reader,
+      owner: chat,
+      scroll: _scroll,
+      reverse: true,
+      storageKey: chat.storedId == null
+          ? null
+          : readingPositionKey(
+              'nextgen',
+              scope.connection.id,
+              scope.gateway.profile,
+              chat.storedId!,
+            ),
+      entries: () => [
+        for (final (i, item) in items.indexed)
+          if (item is NgUserItem ||
+              item is NgAssistantItem ||
+              item is NgNoticeItem ||
+              (item is NgSystemItem && item.kind == NgSystemKind.cron))
+            (
+              id: item.key,
+              index: items.length - 1 - i + lead,
+              text: switch (item) {
+                NgUserItem() => item.text,
+                NgAssistantItem() => item.text,
+                NgNoticeItem() => item.text,
+                NgSystemItem() => item.body,
+                _ => '',
+              },
+              prompt: item is NgUserItem,
+            ),
+      ],
+      child: StreamingTranscriptList(
+        key: const ValueKey('ng-transcript'),
+        controller: _scroll,
+        firstReadingIndex: lead,
+        preserveReading: () =>
+            chat.running &&
+            !chat.loadingOlder &&
+            _scroll.hasClients &&
+            !_scroll.position.isScrollingNotifier.value,
+        padding: EdgeInsets.fromLTRB(
+          14,
+          12,
+          14,
+          12 + (_floatingComposer ? NgFloatingComposerLayout.overlap : 0),
         ),
+        itemCount: items.length + lead + older,
+        findChildIndexCallback: (key) => indexOf[key],
+        itemBuilder: (context, index) {
+          if (lead == 1 && index == 0) {
+            return KeyedSubtree(key: statusKey, child: _statusLine(c));
+          }
+          if (older == 1 && index == items.length + lead) {
+            return const Padding(
+              key: olderKey,
+              padding: EdgeInsets.symmetric(vertical: 16),
+              child: Center(
+                child: SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ),
+            );
+          }
+          final i = items.length - 1 - (index - lead);
+          final item = items[i];
+          return KeyedSubtree(
+            key: ValueKey(item.key),
+            child: item is NgSystemItem && item.kind == NgSystemKind.cron
+                ? _scheduledReply(c, item, deliveries, resultsByKey[item.key])
+                : _row(
+                    c,
+                    item,
+                    sourceIndex?[item.key] ?? i,
+                    lastUserIndex,
+                    lastAssistantIndex,
+                  ),
+          );
+        },
       ),
     );
   }
@@ -3767,10 +4009,18 @@ class _NgChatViewState extends State<NgChatView>
             item.time!.difference(result.timestamp).abs() <=
                 const Duration(minutes: 30);
       }).firstOrNull;
+      if (!ngCronResultBelongsToChat(
+        result,
+        chatSessionId: chat.storedId,
+        hasTranscriptDelivery: existing != null,
+      )) {
+        continue;
+      }
       if (existing != null) {
         resultsByKey[existing.key] = result;
         continue;
       }
+      if (chat.startedFreshFromDigest) continue;
       final row = NgSystemItem(
         'scheduled:${result.inboxId}',
         kind: NgSystemKind.cron,
@@ -3795,6 +4045,8 @@ class _NgChatViewState extends State<NgChatView>
   ) {
     final canMarkRead =
         result != null && deliveries?.unread.contains(result.inboxId) == true;
+    final attachment = item.a2uiCard;
+    final owningChat = item.mirroredDelivery && chat.storedId != null;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 14),
       child: Column(
@@ -3822,24 +4074,21 @@ class _NgChatViewState extends State<NgChatView>
             Text('Run preview', style: NgType.caption.copyWith(color: c.text3)),
           const SizedBox(height: 8),
           SelectionArea(
-            child: MarkdownBody(
-              data: item.body,
-              fitContent: false,
-              sizedImageBuilder: (image) => Text(image.alt ?? ''),
-              styleSheet: MarkdownStyleSheet.fromTheme(
-                Theme.of(context),
-              ).copyWith(p: NgType.body.copyWith(color: c.text)),
-              onTapLink: (_, href, _) {
-                final uri = Uri.tryParse(href ?? '');
-                if (uri != null &&
-                    (uri.scheme == 'https' || uri.scheme == 'http')) {
-                  unawaited(
-                    launchUrl(uri, mode: LaunchMode.externalApplication),
-                  );
-                }
-              },
+            child: A2uiReport(
+              text: item.body,
+              style: NgType.body.copyWith(color: c.text),
+              openLinks: true,
+              onIntent: owningChat && attachment == null
+                  ? _deliverA2uiIntent
+                  : null,
             ),
           ),
+          if (attachment != null)
+            _surfaceGroup(
+              attachment,
+              owningChat ? _submitA2uiCard : null,
+              NgType.body.copyWith(color: c.text),
+            ),
           if (item.time != null) ...[
             const SizedBox(height: 8),
             Text(
@@ -3852,16 +4101,13 @@ class _NgChatViewState extends State<NgChatView>
     );
   }
 
-  bool _latestAssistant(List<NgItem> items, NgAssistantItem item) {
-    final index = items.indexOf(item);
-    if (index < 0) return false;
-    final lastUser = items.lastIndexWhere((entry) => entry is NgUserItem);
-    if (index < lastUser) return false;
-    return !items.skip(index + 1).any((entry) => entry is NgAssistantItem);
-  }
-
-  Widget _row(NgColors c, NgItem item, int i, int lastUserIndex) {
-    final items = chat.items;
+  Widget _row(
+    NgColors c,
+    NgItem item,
+    int i,
+    int lastUserIndex,
+    int lastAssistantIndex,
+  ) {
     return switch (item) {
       NgUserItem() => _UserBubble(
         item: item,
@@ -3878,7 +4124,12 @@ class _NgChatViewState extends State<NgChatView>
             ? () => unawaited(_restoreTurn(item))
             : null,
       ),
-      NgAssistantItem() => _assistantRow(c, item, i, items),
+      NgAssistantItem() => _assistantRow(
+        c,
+        item,
+        last: i == chat.items.length - 1,
+        latest: i == lastAssistantIndex && i >= lastUserIndex,
+      ),
       NgSystemItem() => _SystemCard(item: item),
       NgCommandItem() => _CommandCard(item: item),
       NgNoticeItem() => Padding(
@@ -3903,10 +4154,10 @@ class _NgChatViewState extends State<NgChatView>
 
   Widget _assistantRow(
     NgColors c,
-    NgAssistantItem item,
-    int index,
-    List<NgItem> items,
-  ) {
+    NgAssistantItem item, {
+    required bool last,
+    required bool latest,
+  }) {
     final referenceMode = widget.agentsHeader != null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3915,13 +4166,13 @@ class _NgChatViewState extends State<NgChatView>
           item: item,
           files: _filesClient,
           filesIdentity: (NgScope.of(context).gateway, chat.storedId),
-          last: index == items.length - 1,
-          onRetry: index == items.length - 1 && !chat.running
-              ? () => unawaited(_retry())
-              : null,
+          last: last,
+          onRetry: last && !chat.running ? () => unawaited(_retry()) : null,
           readAloud: _readAloud,
           readHtml: _readWidgetHtml,
           onIntent: _deliverWidgetIntent,
+          onA2uiIntent: _deliverA2uiIntent,
+          onA2uiSubmit: _submitA2uiCard,
           showTimestamp: !referenceMode,
           actionsOnHold: referenceMode,
         ),
@@ -3934,8 +4185,9 @@ class _NgChatViewState extends State<NgChatView>
               style: NgType.caption.copyWith(color: c.textMuted),
             ),
           ),
-        if (!item.open &&
-            _latestAssistant(items, item) &&
+        if (NextGenLook.instance.showFileChanges &&
+            !item.open &&
+            latest &&
             chat.storedId != null &&
             identical(chat.gateway, NgScope.of(context).gateway))
           TurnChangedFilesCard(
@@ -3992,12 +4244,12 @@ class _NgChatViewState extends State<NgChatView>
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
-        child: Container(
-          decoration: layout.frameDecoration(
-            colors,
-            agent: widget.agentsHeader != null,
-          ),
+        padding: _floatingComposer
+            ? const EdgeInsets.fromLTRB(14, 5, 14, 12)
+            : const EdgeInsets.fromLTRB(12, 4, 12, 10),
+        child: NgComposerFrame(
+          layout: layout,
+          floating: _floatingComposer,
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
           child: Row(
             children: [
@@ -4074,13 +4326,8 @@ class _NgChatViewState extends State<NgChatView>
               ),
               IconButton.filled(
                 tooltip: ngL.ng_send,
-                onPressed: ready && !chat.running
-                    ? () => _finishAudio(true)
-                    : null,
-                style: IconButton.styleFrom(
-                  backgroundColor: colors.accent,
-                  foregroundColor: colors.onAccent,
-                ),
+                onPressed: ready ? () => _finishAudio(true) : null,
+                style: ngComposerSendStyle(colors),
                 icon: const Icon(Icons.arrow_upward_rounded),
               ),
             ],
@@ -4117,20 +4364,52 @@ class _NgChatViewState extends State<NgChatView>
   Widget _composer(NgColors c, NgConnectionState state) => Listener(
     onPointerMove: _micMove,
     onPointerUp: _micEnd,
-    onPointerCancel: (event) => _micEnd(event, cancelled: true),
+    onPointerCancel: _micEnd,
     child: _composerContent(c, state),
   );
 
   Widget _composerContent(NgColors c, NgConnectionState state) {
     final layout = NextGenLook.instance.composerLayout;
     if (_recordingAudio) return _audioComposer(c, layout);
+    if (!_floatingComposer) return _composerEditor(c, state, layout);
+    return ListenableBuilder(
+      listenable: _focus,
+      builder: (context, _) => _composerEditor(c, state, layout),
+    );
+  }
+
+  Widget _composerEditor(
+    NgColors c,
+    NgConnectionState state,
+    NgComposerLayout layout,
+  ) {
+    final floating = _floatingComposer;
+    final liveActive = _liveEngine?.active == true;
+    final expanded =
+        !floating ||
+        _focus.hasFocus ||
+        _input.text.isNotEmpty ||
+        _preparing ||
+        _drafts.isNotEmpty ||
+        _listening ||
+        chat.running ||
+        liveActive;
     final hasText = _input.text.trim().isNotEmpty;
-    final canSend = hasText || (_drafts.isNotEmpty && !chat.running);
+    final canSend =
+        (!_showOffline || state.isConnected) &&
+        (hasText || (_drafts.isNotEmpty && !chat.running));
     final modelLabel = [
       chat.model == null ? ngL.ng_default_model : _shortModel(chat.model!),
       if (chat.reasoningEffort != null && chat.reasoningEffort!.isNotEmpty)
         ngRouteEffortLabel(chat.reasoningEffort, chat.reasoningEffortWire),
     ].join(' · ');
+    final attach = floating
+        ? _floatingAttachmentButton(c)
+        : IconButton(
+            tooltip: ngL.ng_attach,
+            icon: Icon(Icons.add_circle_outline, color: c.text2),
+            onPressed: _preparing ? null : _attach,
+          );
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): () {
@@ -4142,232 +4421,266 @@ class _NgChatViewState extends State<NgChatView>
       child: SafeArea(
         top: false,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
-          child: Container(
-            decoration: layout.frameDecoration(
-              c,
-              agent: widget.agentsHeader != null,
-            ),
-            padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
-            child: LayoutBuilder(
-              builder: (context, box) => _composerColumn(
-                box.maxHeight,
-                layout: layout,
-                extras: [
-                  if (_imageRestoreRevision() != null)
-                    PreparedImageRecovery(
-                      target: chat.imageTarget!,
-                      revision: () => _draftWriter.hasConfirmedEmptyDraft
-                          ? _imageRestoreRevision()
-                          : null,
-                      install: (text, drafts) {
-                        setState(() => _drafts.addAll(drafts));
-                        _setComposer(text);
-                      },
-                    ),
-                  if (_drafts.isNotEmpty || _preparing)
-                    SizedBox(
-                      height: 44,
-                      child: ListView(
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.fromLTRB(6, 6, 6, 0),
-                        children: [
-                          for (final d in _drafts)
-                            Padding(
-                              padding: const EdgeInsets.only(right: 6),
-                              child: InputChip(
-                                avatar: Icon(
-                                  d.kind == AttachmentDraftKind.image
-                                      ? Icons.image_outlined
-                                      : Icons.insert_drive_file_outlined,
-                                  size: 16,
-                                ),
-                                label: ConstrainedBox(
-                                  constraints: const BoxConstraints(
-                                    maxWidth: 160,
-                                  ),
-                                  child: Text(
-                                    d.name,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                                onDeleted: () => _removeDraft(d),
-                              ),
-                            ),
-                          if (_preparing)
-                            const Padding(
-                              padding: EdgeInsets.all(10),
-                              child: SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  for (final draft in _drafts)
-                    AttachmentDraftAudioPreview(
-                      key: ValueKey(('audio', draft.id)),
-                      draft: draft,
-                      showName: true,
-                      owner: chat,
-                    ),
-                  // Stacked above the editor: bounded by the keyboard-aware
-                  // share and scrolling inside, so the editor stays above the
-                  // keyboard. Status lives in the composer menu (no extra row
-                  // until an item is on); a narrow pane folds the breakdown.
-                  LayoutBuilder(
-                    builder: (context, box) => ComposerContextStatus(
-                      layout: _status,
-                      usage: _usageReading,
-                      breakdown: _breakdown,
-                      breakdownLoading: _breakdownLoading,
-                      runningSinceMs: _runningSinceMs,
-                      showMenu: false,
-                      compact: box.maxWidth < 480,
-                      maxHeight: ngAboveComposerMaxHeight(
-                        context,
-                        fraction: 0.25,
-                        withKeyboard: 0.15,
-                      ),
-                      onLayout: _setStatus,
-                    ),
-                  ),
-                  ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxHeight: ngAboveComposerMaxHeight(
-                        context,
-                        fraction: 0.35,
-                        withKeyboard: 0.2,
-                      ),
-                    ),
-                    child: SingleChildScrollView(
-                      child: ComposerReferenceAssist(
-                        controller: _input,
-                        cacheScope: (chat.gateway, chat.storedId),
-                        completePath: (query) async {
-                          final owner = chat;
-                          final result = await owner.gateway.call(
-                            'complete.path',
-                            pathCompletionParams(
-                              query: query,
-                              sessionId: await owner.liveSessionId(),
-                            ),
-                          );
-                          final rows = parseReferenceCompletions(result);
-                          return rows.isEmpty
-                              ? starterSuggestions(query)
-                              : rows;
+          padding: floating
+              ? const EdgeInsets.fromLTRB(14, 5, 14, 12)
+              : const EdgeInsets.fromLTRB(12, 4, 12, 10),
+          child: TextFieldTapRegion(
+            child: NgComposerFrame(
+              key: floating ? const ValueKey('ng-floating-composer') : null,
+              layout: layout,
+              focusNode: _focus,
+              floating: floating,
+              expanded: expanded,
+              padding: floating && !expanded
+                  ? const EdgeInsets.symmetric(horizontal: 4, vertical: 2)
+                  : const EdgeInsets.fromLTRB(6, 4, 6, 6),
+              child: LayoutBuilder(
+                builder: (context, box) => _composerColumn(
+                  box.maxHeight,
+                  layout: layout,
+                  floating: floating,
+                  expanded: expanded,
+                  width: box.maxWidth,
+                  attach: attach,
+                  idleAction: expanded ? null : _microphone(c),
+                  extras: [
+                    if (_imageRestoreRevision() != null)
+                      PreparedImageRecovery(
+                        target: chat.imageTarget!,
+                        revision: () => _draftWriter.hasConfirmedEmptyDraft
+                            ? _imageRestoreRevision()
+                            : null,
+                        install: (text, drafts) {
+                          setState(() => _drafts.addAll(drafts));
+                          _setComposer(text);
                         },
                       ),
-                    ),
-                  ),
-                ],
-                editor: SendOnEnter(
-                  enabled:
-                      _input.text.trim().isNotEmpty ||
-                      (!_listening &&
-                          _drafts.isEmpty &&
-                          chat.queued.isNotEmpty),
-                  onNavigate: (event) =>
-                      !chat.draftOwnerCurrent ||
-                          !_draftWriter.isCurrent ||
-                          _drafts.isNotEmpty ||
-                          _listening
-                      ? KeyEventResult.ignored
-                      : _promptRecall.handle(
-                          event,
-                          _input,
-                          () => chat.items
-                              .whereType<NgUserItem>()
-                              .where(
-                                (item) => !item.pending && item.failure == null,
-                              )
-                              .map((item) => item.text),
+                    if (_drafts.isNotEmpty || _preparing)
+                      SizedBox(
+                        height: 44,
+                        child: ListView(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.fromLTRB(6, 6, 6, 0),
+                          children: [
+                            for (final d in _drafts)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 6),
+                                child: InputChip(
+                                  avatar: Icon(
+                                    d.kind == AttachmentDraftKind.image
+                                        ? Icons.image_outlined
+                                        : Icons.insert_drive_file_outlined,
+                                    size: 16,
+                                  ),
+                                  label: ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 160,
+                                    ),
+                                    child: Text(
+                                      d.name,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  onDeleted: () => _removeDraft(d),
+                                ),
+                              ),
+                            if (_preparing)
+                              const Padding(
+                                padding: EdgeInsets.all(10),
+                                child: SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
-                  onSend: () => unawaited(_send()),
-                  child: OsFileDropTarget(
-                    onFiles: (files) => unawaited(_acceptOsFiles(files)),
-                    child: ClipboardAttachmentPaste(
-                      owner: chat,
-                      onAttachment: _acceptClipboard,
-                      child: ComposerDropSurface(
-                        onDrop: (drag) => unawaited(_acceptDrop(drag)),
-                        child: ConstrainedBox(
-                          constraints: BoxConstraints(
-                            maxHeight: ngComposerEditorMaxHeight(box.maxHeight),
+                      ),
+                    for (final draft in _drafts)
+                      AttachmentDraftAudioPreview(
+                        key: ValueKey(('audio', draft.id)),
+                        draft: draft,
+                        showName: true,
+                        owner: chat,
+                      ),
+                    // Stacked above the editor: bounded by the keyboard-aware
+                    // share and scrolling inside, so the editor stays above the
+                    // keyboard. Status lives in the composer menu (no extra row
+                    // until an item is on); a narrow pane folds the breakdown.
+                    LayoutBuilder(
+                      builder: (context, box) => ComposerContextStatus(
+                        layout: _status,
+                        usage: _usageReading,
+                        breakdown: _breakdown,
+                        breakdownLoading: _breakdownLoading,
+                        runningSinceMs: _runningSinceMs,
+                        showMenu: false,
+                        compact: box.maxWidth < 480,
+                        maxHeight: ngAboveComposerMaxHeight(
+                          context,
+                          fraction: 0.25,
+                          withKeyboard: 0.15,
+                        ),
+                        onLayout: _setStatus,
+                      ),
+                    ),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: ngAboveComposerMaxHeight(
+                          context,
+                          fraction: 0.35,
+                          withKeyboard: 0.2,
+                        ),
+                      ),
+                      child: SingleChildScrollView(
+                        child: ComposerReferenceAssist(
+                          controller: _input,
+                          cacheScope: (chat.gateway, chat.storedId),
+                          completePath: (query) async {
+                            final owner = chat;
+                            final result = await owner.gateway.call(
+                              'complete.path',
+                              pathCompletionParams(
+                                query: query,
+                                sessionId: await owner.liveSessionId(),
+                              ),
+                            );
+                            final rows = parseReferenceCompletions(result);
+                            return rows.isEmpty
+                                ? starterSuggestions(query)
+                                : rows;
+                          },
+                        ),
+                      ),
+                    ),
+                  ],
+                  editor: SendOnEnter(
+                    enabled:
+                        _input.text.trim().isNotEmpty ||
+                        (!_listening &&
+                            _drafts.isEmpty &&
+                            chat.queued.isNotEmpty),
+                    onNavigate: (event) =>
+                        !chat.draftOwnerCurrent ||
+                            !_draftWriter.isCurrent ||
+                            _drafts.isNotEmpty ||
+                            _listening
+                        ? KeyEventResult.ignored
+                        : _promptRecall.handle(
+                            event,
+                            _input,
+                            () => chat.items
+                                .whereType<NgUserItem>()
+                                .where(
+                                  (item) =>
+                                      !item.pending && item.failure == null,
+                                )
+                                .map((item) => item.text),
                           ),
-                          child: ChatPresenceComposer(
-                            builder: (_, input) => TextField(
-                              key: const ValueKey('ng-composer-field'),
-                              onChanged: (_) => input(),
-                              controller: _input,
-                              contextMenuBuilder:
-                                  ClipboardAttachmentPaste.contextMenuBuilder,
-                              focusNode: _focus,
-                              contentInsertionConfiguration:
-                                  composerImageInsertion(_acceptImageBytes),
-                              inputFormatters: [
-                                // Detects a paste only; it is handled after the
-                                // text is committed ([_onDraftEdit]), never from
-                                // here.
-                                TextInputFormatter.withFunction((
-                                  oldValue,
-                                  newValue,
-                                ) {
-                                  final selection = oldValue.selection;
-                                  if (!selection.isValid) return newValue;
-                                  _pendingPaste = PastedChunk.detect(
-                                    oldValue.text,
-                                    selection.start,
-                                    selection.end,
-                                    newValue.text,
+                    onSend: () => unawaited(_send()),
+                    child: OsFileDropTarget(
+                      onFiles: (files) => unawaited(_acceptOsFiles(files)),
+                      child: ClipboardAttachmentPaste(
+                        owner: chat,
+                        onAttachment: _acceptClipboard,
+                        child: ComposerDropSurface(
+                          onDrop: (drag) => unawaited(_acceptDrop(drag)),
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxHeight: ngComposerEditorMaxHeight(
+                                box.maxHeight,
+                              ),
+                            ),
+                            child: ChatPresenceComposer(
+                              builder: (_, input) => TextField(
+                                key: const ValueKey('ng-composer-field'),
+                                onChanged: (_) => input(),
+                                controller: _input,
+                                contextMenuBuilder:
+                                    ClipboardAttachmentPaste.contextMenuBuilder,
+                                focusNode: _focus,
+                                contentInsertionConfiguration:
+                                    composerImageInsertion(_acceptImageBytes),
+                                inputFormatters: [
+                                  // Detects a paste only; it is handled after the
+                                  // text is committed ([_onDraftEdit]), never from
+                                  // here.
+                                  TextInputFormatter.withFunction((
+                                    oldValue,
+                                    newValue,
+                                  ) {
+                                    final selection = oldValue.selection;
+                                    if (!selection.isValid) return newValue;
+                                    _pendingPaste = PastedChunk.detect(
+                                      oldValue.text,
+                                      selection.start,
+                                      selection.end,
+                                      newValue.text,
+                                    );
+                                    return newValue;
+                                  }),
+                                ],
+                                onTap: () {
+                                  // Android can hide the keyboard with Back while
+                                  // this node retains focus. Explicitly show it on
+                                  // every composer tap.
+                                  _focus.requestFocus();
+                                  unawaited(
+                                    SystemChannels.textInput.invokeMethod<void>(
+                                      'TextInput.show',
+                                    ),
                                   );
-                                  return newValue;
-                                }),
-                              ],
-                              onTap: () {
-                                // Android can hide the keyboard with Back while
-                                // this node retains focus. Explicitly show it on
-                                // every composer tap.
-                                _focus.requestFocus();
-                                unawaited(
-                                  SystemChannels.textInput.invokeMethod<void>(
-                                    'TextInput.show',
+                                },
+                                onTapOutside: floating
+                                    ? (_) {
+                                        if (!_attachmentMenu.isOpen) {
+                                          _focus.unfocus();
+                                        }
+                                      }
+                                    : null,
+                                minLines: 1,
+                                maxLines: expanded ? 8 : 1,
+                                textCapitalization:
+                                    TextCapitalization.sentences,
+                                style: NgType.body.copyWith(color: c.text),
+                                decoration: InputDecoration(
+                                  hintText: _listening
+                                      ? ngL.ng_listening
+                                      : chat.running
+                                      ? ngL.ng_steer_or_queue_a_message
+                                      : ngL.ng_message_hermes,
+                                  // One line: at large text a wrapped hint made
+                                  // an empty composer two lines tall.
+                                  hintMaxLines: 1,
+                                  hintStyle: NgType.body.copyWith(
+                                    color: c.textMuted,
                                   ),
-                                );
-                              },
-                              minLines: 1,
-                              maxLines: 8,
-                              textCapitalization: TextCapitalization.sentences,
-                              style: NgType.body.copyWith(color: c.text),
-                              decoration: InputDecoration(
-                                hintText: _listening
-                                    ? ngL.ng_listening
-                                    : chat.running
-                                    ? ngL.ng_steer_or_queue_a_message
-                                    : ngL.ng_message_hermes,
-                                // One line: at large text a wrapped hint made
-                                // an empty composer two lines tall.
-                                hintMaxLines: 1,
-                                hintStyle: NgType.body.copyWith(
-                                  color: c.textMuted,
-                                ),
-                                border: InputBorder.none,
-                                suffixIcon: IconButton(
-                                  tooltip: 'Expand composer',
-                                  onPressed: _listening
+                                  filled: false,
+                                  border: InputBorder.none,
+                                  enabledBorder: InputBorder.none,
+                                  focusedBorder: InputBorder.none,
+                                  suffixIcon: !expanded
                                       ? null
-                                      : _expandComposer,
-                                  icon: const Icon(
-                                    Icons.open_in_full,
-                                    size: 18,
-                                  ),
+                                      : IconButton(
+                                          tooltip: 'Expand composer',
+                                          onPressed: _listening
+                                              ? null
+                                              : _expandComposer,
+                                          icon: const Icon(
+                                            Icons.open_in_full,
+                                            size: 18,
+                                          ),
+                                        ),
+                                  isDense: floating,
+                                  contentPadding: floating && !expanded
+                                      ? const EdgeInsets.symmetric(
+                                          horizontal: 3,
+                                          vertical: 8,
+                                        )
+                                      : layout.editorPadding,
                                 ),
-                                contentPadding: layout.editorPadding,
                               ),
                             ),
                           ),
@@ -4375,130 +4688,164 @@ class _NgChatViewState extends State<NgChatView>
                       ),
                     ),
                   ),
-                ),
-                actions: Row(
-                  children: [
-                    IconButton(
-                      tooltip: ngL.ng_attach,
-                      icon: Icon(Icons.add_circle_outline, color: c.text2),
-                      onPressed: _preparing ? null : _attach,
-                    ),
-                    // Expanded + Spacer split the free width evenly, so the
-                    // pill keeps its half-width cap while the row is always
-                    // filled and mic/send end flush right. A loose Flexible
-                    // left its unused share after the send button instead,
-                    // which on wide desktop windows put both buttons mid-row.
-                    Expanded(
-                      child: Align(
-                        alignment: AlignmentDirectional.centerStart,
-                        child: NgPill(
-                          key: const ValueKey('ng-model-picker'),
-                          modelLabel,
-                          icon: Icons.auto_awesome,
-                          onTap: () => showNgModelSheet(context, chat),
+                  actions: Row(
+                    children: [
+                      attach,
+                      // Leave more room for model names on narrow panes while
+                      // keeping the microphone and send buttons at the edge.
+                      Expanded(
+                        flex: box.maxWidth < 420 ? 2 : 1,
+                        child: Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: NgPill(
+                            key: const ValueKey('ng-model-picker'),
+                            modelLabel,
+                            icon: floating
+                                ? Icons.tune_rounded
+                                : Icons.auto_awesome,
+                            onTap: () => showNgModelSheet(context, chat),
+                          ),
                         ),
                       ),
-                    ),
-                    const Spacer(),
-                    if (_liveEngine case final live? when live.active) ...[
-                      VoiceLiveInlineControls(
-                        engine: live,
-                        compact: MediaQuery.sizeOf(context).width < 480,
-                        onToggleMute: _toggleLiveMute,
-                        onInterrupt: _interruptLiveVoice,
-                        onStop: () => unawaited(_stopLiveVoice()),
-                      ),
-                      if (hasText)
-                        IconButton.filled(
-                          tooltip: ngL.ng_send,
-                          style: IconButton.styleFrom(
-                            backgroundColor: c.accent,
-                            foregroundColor: c.onAccent,
-                            disabledBackgroundColor: c.surface3,
-                          ),
-                          icon: const Icon(Icons.arrow_upward_rounded),
-                          onPressed: canSend ? _send : null,
+                      const Spacer(),
+                      if (_liveEngine case final live? when live.active) ...[
+                        VoiceLiveInlineControls(
+                          engine: live,
+                          compact: MediaQuery.sizeOf(context).width < 480,
+                          onToggleMute: _toggleLiveMute,
+                          onInterrupt: _interruptLiveVoice,
+                          onStop: () => unawaited(_stopLiveVoice()),
                         ),
-                    ] else ...[
-                      if (_offersAudioRecording &&
-                          !_listening &&
-                          !isParkedAutomotive)
-                        Listener(
-                          onPointerDown: _micDown,
-                          child: IconButton(
-                            key: const ValueKey('ng-audio-record'),
-                            tooltip: 'Hold to record · Swipe up to lock',
-                            icon: Icon(Icons.mic_rounded, color: c.text2),
-                            onPressed: _preparing
-                                ? null
-                                : _recordAudioAttachment,
+                        if (hasText)
+                          IconButton.filled(
+                            tooltip: ngL.ng_send,
+                            style: ngComposerSendStyle(c),
+                            icon: const Icon(Icons.arrow_upward_rounded),
+                            onPressed: canSend ? _send : null,
                           ),
-                        )
-                      else if (!isParkedAutomotive)
-                        IconButton(
-                          tooltip: _listening
-                              ? ngL.ng_stop_dictation
-                              : ngL.ng_dictate,
-                          icon: Icon(
-                            _listening ? Icons.mic : Icons.mic_none,
-                            color: _listening ? c.accent : c.text2,
-                          ),
-                          onPressed: _toggleDictation,
-                        ),
-                      if (!isParkedAutomotive &&
-                          _voiceMode.hasStatus &&
-                          !chat.running &&
-                          !hasText &&
-                          !_listening)
-                        GestureDetector(
-                          onLongPress: () => unawaited(
-                            showVoiceEngineSheet(
-                              context,
-                              controller: _voiceMode,
+                      ] else ...[
+                        if (!isParkedAutomotive) _microphone(c),
+                        if (!floating &&
+                            !isParkedAutomotive &&
+                            _voiceMode.hasStatus &&
+                            !chat.running &&
+                            !hasText &&
+                            !_listening)
+                          GestureDetector(
+                            onLongPress: () => unawaited(
+                              showVoiceEngineSheet(
+                                context,
+                                controller: _voiceMode,
+                              ),
+                            ),
+                            child: IconButton(
+                              key: const ValueKey('voice-live-start'),
+                              tooltip: ngL.voice_live_start,
+                              icon: Icon(
+                                Icons.graphic_eq,
+                                color: _voiceMode.effectiveMode == 'gpt-live'
+                                    ? c.accent
+                                    : c.text2,
+                              ),
+                              onPressed: () =>
+                                  unawaited(_startVoiceConversation()),
                             ),
                           ),
-                          child: IconButton(
-                            key: const ValueKey('voice-live-start'),
-                            tooltip: ngL.voice_live_start,
-                            icon: Icon(
-                              Icons.graphic_eq,
-                              color: _voiceMode.effectiveMode == 'gpt-live'
-                                  ? c.accent
-                                  : c.text2,
-                            ),
-                            onPressed: () =>
-                                unawaited(_startVoiceConversation()),
+                        if (chat.running && !hasText)
+                          IconButton.filled(
+                            tooltip: ngL.ng_stop,
+                            style: ngComposerSendStyle(c),
+                            icon: const Icon(Icons.stop_rounded),
+                            onPressed: chat.stop,
+                          )
+                        else if (!floating || hasText || _drafts.isNotEmpty)
+                          IconButton.filled(
+                            tooltip: ngL.ng_send,
+                            style: ngComposerSendStyle(c),
+                            icon: const Icon(Icons.arrow_upward_rounded),
+                            onPressed: canSend ? _send : null,
                           ),
-                        ),
-                      if (chat.running && !hasText)
-                        IconButton.filled(
-                          tooltip: ngL.ng_stop,
-                          style: IconButton.styleFrom(
-                            backgroundColor: c.inverse,
-                            foregroundColor: c.onInverse,
-                          ),
-                          icon: const Icon(Icons.stop_rounded),
-                          onPressed: chat.stop,
-                        )
-                      else
-                        IconButton.filled(
-                          tooltip: ngL.ng_send,
-                          style: IconButton.styleFrom(
-                            backgroundColor: c.accent,
-                            foregroundColor: c.onAccent,
-                            disabledBackgroundColor: c.surface3,
-                          ),
-                          icon: const Icon(Icons.arrow_upward_rounded),
-                          onPressed: canSend ? _send : null,
-                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ),
             ),
           ),
         ),
       ),
+    );
+  }
+
+  Widget _floatingAttachmentButton(NgColors c) {
+    final owner = chat;
+    return MenuAnchor(
+      key: _attachmentAnchor,
+      controller: _attachmentMenu,
+      alignmentOffset: const Offset(0, 7),
+      consumeOutsideTap: true,
+      style: MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(c.surface2),
+        surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+        padding: const WidgetStatePropertyAll(EdgeInsets.all(6)),
+        side: WidgetStatePropertyAll(BorderSide(color: c.strokeStrong)),
+        shape: WidgetStatePropertyAll(
+          RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(NgRadii.lg),
+          ),
+        ),
+      ),
+      menuChildren: [
+        for (final option in _attachmentOptions(
+          offerVoice:
+              _voiceMode.hasStatus &&
+              !chat.running &&
+              !_listening &&
+              _liveEngine?.active != true,
+        ))
+          MenuItemButton(
+            key: _attachmentOptionKey(option.id),
+            leadingIcon: Icon(option.icon, size: 19, color: c.accentText),
+            onPressed: () => unawaited(_pickAttachment(option.id, owner)),
+            child: Text(option.label),
+          ),
+      ],
+      builder: (context, controller, _) => IconButton(
+        key: const ValueKey('ng-floating-attach'),
+        tooltip: ngL.ng_attach,
+        icon: Icon(Icons.add_rounded, color: c.accentText),
+        onPressed: _preparing
+            ? null
+            : () {
+                if (controller.isOpen) {
+                  controller.close();
+                } else {
+                  controller.open();
+                }
+              },
+      ),
+    );
+  }
+
+  Widget _microphone(NgColors c) {
+    if (_offersAudioRecording && !_listening) {
+      return Listener(
+        onPointerDown: _micDown,
+        child: IconButton(
+          key: const ValueKey('ng-audio-record'),
+          tooltip: 'Hold to record · Swipe up to lock',
+          icon: Icon(Icons.mic_rounded, color: c.text2),
+          onPressed: _preparing ? null : _recordAudioAttachment,
+        ),
+      );
+    }
+    return IconButton(
+      tooltip: _listening ? ngL.ng_stop_dictation : ngL.ng_dictate,
+      icon: Icon(
+        _listening ? Icons.mic : Icons.mic_none,
+        color: _listening ? c.accent : c.text2,
+      ),
+      onPressed: _toggleDictation,
     );
   }
 
@@ -4513,12 +4860,37 @@ class _NgChatViewState extends State<NgChatView>
     required List<Widget> extras,
     required Widget editor,
     required Widget actions,
+    required bool floating,
+    required bool expanded,
+    required double width,
+    required Widget attach,
+    required Widget? idleAction,
   }) {
     final toolbar = layout.toolbar(NgColors.of(context), actions);
+    final editorAndTools = floating
+        ? Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (!expanded) SizedBox.square(dimension: 48, child: attach),
+              SizedBox(
+                key: const ValueKey('ng-floating-editor'),
+                width: expanded ? width : (width - 96).clamp(0.0, width),
+                child: editor,
+              ),
+              if (expanded)
+                SizedBox(width: width, child: actions)
+              else
+                SizedBox.square(dimension: 48, child: idleAction),
+            ],
+          )
+        : null;
     if (!maxHeight.isFinite) {
       return Column(
         mainAxisSize: MainAxisSize.min,
-        children: [...extras, editor, toolbar],
+        children: [
+          ...extras,
+          if (editorAndTools != null) editorAndTools else ...[editor, toolbar],
+        ],
       );
     }
     return Column(
@@ -4532,8 +4904,7 @@ class _NgChatViewState extends State<NgChatView>
               child: Column(mainAxisSize: MainAxisSize.min, children: extras),
             ),
           ),
-        editor,
-        toolbar,
+        if (editorAndTools != null) editorAndTools else ...[editor, toolbar],
       ],
     );
   }
@@ -4693,14 +5064,23 @@ class _SystemCardState extends State<_SystemCard> {
                 ],
                 if (item.expanded) ...[
                   const SizedBox(height: 8),
-                  SelectableText(
-                    ngCapShown(item.body),
-                    style: NgType.caption.copyWith(
-                      color: c.text2,
-                      fontFamily: NgType.mono,
-                      height: 1.45,
+                  if (item.kind == NgSystemKind.process)
+                    SelectableText(
+                      ngCapShown(item.body),
+                      style: NgType.caption.copyWith(
+                        color: c.text2,
+                        fontFamily: NgType.mono,
+                        height: 1.45,
+                      ),
+                    )
+                  else
+                    SelectionArea(
+                      child: ReportMarkdown(
+                        text: item.body,
+                        style: NgType.body.copyWith(color: c.text),
+                        openLinks: true,
+                      ),
                     ),
-                  ),
                 ],
               ],
             ),
@@ -4810,7 +5190,10 @@ class _CommandCardState extends State<_CommandCard> {
                   ),
                   if (hasOutput && item.expanded) ...[
                     const SizedBox(height: 8),
-                    SelectableText(ngCapShown(output), style: bodyStyle),
+                    previewCommandOutput(
+                      output,
+                      SelectableText(ngCapShown(output), style: bodyStyle),
+                    ),
                   ] else if (hasOutput) ...[
                     const SizedBox(height: 4),
                     Padding(
@@ -5227,33 +5610,6 @@ String ngCapShown(String text) => text.length <= ngShownChars
     ? text
     : '${text.substring(0, ngShownChars)}\n…';
 
-/// Splits long Markdown prose at paragraph breaks into chunks of roughly
-/// [target] characters, so a long reply lays out and re-parses piecewise.
-/// It only breaks before an unindented line, keeping list continuations
-/// and indented code with their item. Short text stays whole.
-@visibleForTesting
-List<String> ngMarkdownChunks(String text, {int target = 1500}) {
-  if (text.length <= target * 2) return [text];
-  final out = <String>[];
-  final parts = text.split('\n\n');
-  final buffer = StringBuffer();
-  for (final part in parts) {
-    final breakable =
-        buffer.length >= target &&
-        part.isNotEmpty &&
-        !part.startsWith(' ') &&
-        !part.startsWith('\t');
-    if (breakable) {
-      out.add(buffer.toString());
-      buffer.clear();
-    }
-    if (buffer.isNotEmpty) buffer.write('\n\n');
-    buffer.write(part);
-  }
-  if (buffer.isNotEmpty) out.add(buffer.toString());
-  return out;
-}
-
 class _AssistantBlock extends StatefulWidget {
   const _AssistantBlock({
     required this.item,
@@ -5263,12 +5619,16 @@ class _AssistantBlock extends StatefulWidget {
     required this.readAloud,
     this.readHtml,
     this.onIntent,
+    this.onA2uiIntent,
+    this.onA2uiSubmit,
     this.onRetry,
     this.showTimestamp = true,
     this.actionsOnHold = false,
   });
   final WidgetHtmlReader? readHtml;
   final Future<void> Function(String prompt)? onIntent;
+  final Future<void> Function(String prompt)? onA2uiIntent;
+  final _SurfaceSubmit? onA2uiSubmit;
   final NgAssistantItem item;
 
   /// Opens a files client for this chat, for `MEDIA:` deliveries.
@@ -5326,6 +5686,7 @@ class _AssistantBlockState extends State<_AssistantBlock> {
       _proseLook = look;
     }
     final used = <String>{};
+    final body = NgType.body.copyWith(color: c.text);
     Widget parse(String text) => MarkdownBody(
       data: text,
       // Plain text inside the reply's one SelectionArea so a drag can run
@@ -5353,42 +5714,33 @@ class _AssistantBlockState extends State<_AssistantBlock> {
           launchUrl(uri, mode: LaunchMode.externalApplication);
         }
       },
-      styleSheet: MarkdownStyleSheet.fromTheme(theme).copyWith(
-        p: chatTypeface(context, NgType.body.copyWith(color: c.text)),
-        listBullet: NgType.body.copyWith(color: c.text),
-        h1: NgType.title.copyWith(color: c.text),
-        h2: NgType.heading.copyWith(color: c.text, fontSize: 18),
-        h3: NgType.heading.copyWith(color: c.text),
-        h4: NgType.heading.copyWith(color: c.text, fontSize: 15),
-        h5: NgType.label.copyWith(color: c.text, fontSize: 14),
-        h6: NgType.label.copyWith(color: c.text2, fontSize: 13),
-        code: terminalTypeface(
-          context,
-          NgType.code.copyWith(color: c.text, backgroundColor: c.well),
-        ),
-        codeblockDecoration: BoxDecoration(
-          color: c.well,
-          borderRadius: BorderRadius.circular(NgRadii.md),
-          border: Border.all(color: c.stroke),
-        ),
-        codeblockPadding: const EdgeInsets.all(12),
-        blockquoteDecoration: BoxDecoration(
-          border: Border(left: BorderSide(color: c.strokeStrong, width: 3)),
-        ),
-        a: NgType.body.copyWith(color: c.accentText),
-        tableBorder: widget.actionsOnHold
-            ? TableBorder(
-                horizontalInside: BorderSide(color: c.stroke),
-                bottom: BorderSide(color: c.stroke),
-              )
-            : TableBorder.all(color: c.stroke),
-        tableHead: widget.actionsOnHold
-            ? NgType.label.copyWith(color: c.text)
-            : null,
-        tableCellsPadding: widget.actionsOnHold
-            ? const EdgeInsets.symmetric(horizontal: 8, vertical: 7)
-            : null,
-      ),
+      styleSheet:
+          reportMarkdownStyle(
+            context,
+            chatTypeface(context, body) ?? body,
+          ).copyWith(
+            listBullet: NgType.body.copyWith(color: c.text),
+            h1: NgType.title.copyWith(color: c.text),
+            h2: NgType.heading.copyWith(color: c.text, fontSize: 18),
+            h3: NgType.heading.copyWith(color: c.text),
+            h4: NgType.heading.copyWith(color: c.text, fontSize: 15),
+            h5: NgType.label.copyWith(color: c.text, fontSize: 14),
+            h6: NgType.label.copyWith(color: c.text2, fontSize: 13),
+            code: terminalTypeface(
+              context,
+              NgType.code.copyWith(color: c.text, backgroundColor: c.well),
+            ),
+            codeblockDecoration: BoxDecoration(
+              color: c.well,
+              borderRadius: BorderRadius.circular(NgRadii.md),
+              border: Border.all(color: c.stroke),
+            ),
+            codeblockPadding: const EdgeInsets.all(12),
+            blockquoteDecoration: BoxDecoration(
+              border: Border(left: BorderSide(color: c.strokeStrong, width: 3)),
+            ),
+            a: NgType.body.copyWith(color: c.accentText),
+          ),
     );
     Widget cached(String text) {
       used.add(text);
@@ -5418,15 +5770,6 @@ class _AssistantBlockState extends State<_AssistantBlock> {
       });
     }
 
-    Widget prose(String text) {
-      final chunks = ngMarkdownChunks(text);
-      if (chunks.length == 1) return cached(text);
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [for (final chunk in chunks) cached(chunk)],
-      );
-    }
-
     Widget card(MediaTagRef ref, Object slot) => Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: MediaArtifactCard(
@@ -5452,6 +5795,7 @@ class _AssistantBlockState extends State<_AssistantBlock> {
             fallback: codeBlock(block),
             readHtml: widget.readHtml,
             onIntent: widget.onIntent,
+            onA2uiIntent: widget.onA2uiIntent,
           ),
         );
         continue;
@@ -5461,7 +5805,8 @@ class _AssistantBlockState extends State<_AssistantBlock> {
         out.addAll(
           richProseWidgets(
             text: inlineMediaTagsAsLinks(block, isFinal: isFinal),
-            markdown: (chunk) => prose(chunk),
+            markdown: cached,
+            extractTables: false,
             readHtml: widget.readHtml,
             onIntent: widget.onIntent,
           ),
@@ -5478,7 +5823,8 @@ class _AssistantBlockState extends State<_AssistantBlock> {
           out.addAll(
             richProseWidgets(
               text: inlineMediaTagsAsLinks(segment.text, isFinal: isFinal),
-              markdown: (chunk) => prose(chunk),
+              markdown: cached,
+              extractTables: false,
               readHtml: widget.readHtml,
               onIntent: widget.onIntent,
             ),
@@ -5489,6 +5835,16 @@ class _AssistantBlockState extends State<_AssistantBlock> {
     // Markdown links to host files the agent delivered, once each.
     for (final ref in extractMarkdownFileRefs(text, isFinal: isFinal)) {
       if (cardPaths.add(ref.path)) out.add(card(ref, 'link'));
+    }
+    for (final attachment in item.a2uiCards) {
+      final submit = widget.onA2uiSubmit;
+      out.add(
+        _surfaceGroup(
+          attachment,
+          widget.actionsOnHold ? null : submit,
+          NgType.body.copyWith(color: c.text),
+        ),
+      );
     }
     _prose.removeWhere((key, _) => !used.contains(key));
     return out;
@@ -5568,7 +5924,7 @@ class _AssistantBlockState extends State<_AssistantBlock> {
                   children: [for (final t in tools) _ToolRow(tool: t)],
                 ),
               ),
-            if (item.text.isNotEmpty)
+            if (item.text.isNotEmpty || item.a2uiCards.isNotEmpty)
               // One SelectionArea spans the whole reply so a single drag can
               // select across paragraphs, lists and code fences — as much of
               // the response as the user wants, not just one block.
@@ -5609,6 +5965,11 @@ class _AssistantBlockState extends State<_AssistantBlock> {
                         tooltip: ngL.ng_retry,
                         onTap: widget.onRetry!,
                       ),
+                    _ActionIcon(
+                      icon: Icons.flag_outlined,
+                      tooltip: context.sharedL10n.report_ai_output,
+                      onTap: () => unawaited(reportAresAiOutput()),
+                    ),
                     if (item.outputTokens != null && item.outputTokens! > 0)
                       Padding(
                         padding: const EdgeInsets.only(left: 6),
@@ -5667,6 +6028,11 @@ class _AssistantBlockState extends State<_AssistantBlock> {
           ),
         if (widget.onRetry case final retry?)
           (icon: Icons.refresh_rounded, label: ngL.ng_retry, run: retry),
+        (
+          icon: Icons.flag_outlined,
+          label: context.sharedL10n.report_ai_output,
+          run: () => unawaited(reportAresAiOutput()),
+        ),
       ],
     );
     return GestureDetector(
@@ -5935,6 +6301,8 @@ class _InputPanelState extends State<_InputPanel> {
   final _user = TextEditingController();
   late List<Set<String>> _picked;
   late List<TextEditingController> _answers;
+  final _custom = <int>{};
+  final _skipped = <int>{};
 
   @override
   void initState() {
@@ -5956,6 +6324,8 @@ class _InputPanelState extends State<_InputPanel> {
   }
 
   void _reset() {
+    _custom.clear();
+    _skipped.clear();
     _picked = [for (final _ in widget.request.questions) <String>{}];
     _answers = [
       for (final _ in widget.request.questions) TextEditingController(),
@@ -6006,6 +6376,7 @@ class _InputPanelState extends State<_InputPanel> {
   Widget build(BuildContext context) {
     final c = NgColors.of(context);
     final r = widget.request;
+    if (r.kind == NgRequestKind.clarify) return _clarifyPanel(c, r);
     return SafeArea(
       top: false,
       child: Container(
@@ -6070,6 +6441,195 @@ class _InputPanelState extends State<_InputPanel> {
     );
   }
 
+  Widget _clarifyPanel(NgColors c, NgInputRequest request) {
+    final questions = request.questions;
+    final answers = [
+      for (var i = 0; i < questions.length; i++)
+        if (_skipped.contains(i))
+          <String>[]
+        else if (_custom.contains(i) || questions[i].choices.isEmpty)
+          [if (_answers[i].text.trim().isNotEmpty) _answers[i].text.trim()]
+        else
+          _picked[i].toList(),
+    ];
+    final canSubmit = answers.any((answer) => answer.isNotEmpty);
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(NgRadii.md),
+    );
+
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: ngAboveComposerMaxHeight(
+              context,
+              available: widget.available,
+              fraction: 0.7,
+            ),
+          ),
+          child: Material(
+            color: c.surface,
+            shape: RoundedRectangleBorder(
+              side: BorderSide(color: c.stroke),
+              borderRadius: BorderRadius.circular(NgRadii.xl),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+                  child: Row(
+                    children: [
+                      Icon(Icons.chat_bubble_outline, size: 18, color: c.text2),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          request.title,
+                          style: NgType.heading.copyWith(color: c.text),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Divider(height: 1, color: c.stroke),
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    itemCount: questions.length,
+                    separatorBuilder: (_, _) =>
+                        Divider(height: 1, color: c.stroke),
+                    itemBuilder: (_, i) {
+                      final question = questions[i];
+                      final skipped = _skipped.contains(i);
+                      final custom = _custom.contains(i);
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              question.question,
+                              style: NgType.body.copyWith(color: c.text),
+                            ),
+                            if (question.choices.isNotEmpty ||
+                                questions.length > 1)
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 2,
+                                children: [
+                                  for (final choice in question.choices)
+                                    FilterChip(
+                                      shape: shape,
+                                      label: Text(choice),
+                                      selected:
+                                          !skipped &&
+                                          !custom &&
+                                          _picked[i].contains(choice),
+                                      onSelected: (selected) => setState(() {
+                                        _custom.remove(i);
+                                        _skipped.remove(i);
+                                        if (!question.multiSelect)
+                                          _picked[i].clear();
+                                        if (selected) {
+                                          _picked[i].add(choice);
+                                        } else {
+                                          _picked[i].remove(choice);
+                                        }
+                                      }),
+                                    ),
+                                  if (question.choices.isNotEmpty)
+                                    FilterChip(
+                                      shape: shape,
+                                      label: const Text('Other'),
+                                      selected: custom,
+                                      onSelected: (selected) => setState(() {
+                                        _skipped.remove(i);
+                                        if (selected) {
+                                          _custom.add(i);
+                                        } else {
+                                          _custom.remove(i);
+                                        }
+                                      }),
+                                    ),
+                                  if (questions.length > 1)
+                                    FilterChip(
+                                      shape: shape,
+                                      label: Text(ngL.ng_skip),
+                                      selected: skipped,
+                                      onSelected: (selected) => setState(() {
+                                        _custom.remove(i);
+                                        if (selected) {
+                                          _skipped.add(i);
+                                        } else {
+                                          _skipped.remove(i);
+                                        }
+                                      }),
+                                    ),
+                                ],
+                              ),
+                            if (!skipped &&
+                                (custom || question.choices.isEmpty)) ...[
+                              const SizedBox(height: 8),
+                              NgField(
+                                controller: _answers[i],
+                                hint: ngL.ng_your_answer,
+                                autofocus: custom,
+                                onChanged: (_) => setState(() {}),
+                              ),
+                            ],
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                Divider(height: 1, color: c.stroke),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 4,
+                  ),
+                  child: OverflowBar(
+                    alignment: MainAxisAlignment.spaceBetween,
+                    spacing: 8,
+                    children: [
+                      TextButton(
+                        onPressed: () => _done(widget.chat.cancelClarify()),
+                        child: Text(
+                          questions.length > 1 ? 'Skip all' : ngL.ng_skip,
+                        ),
+                      ),
+                      FilledButton(
+                        style: FilledButton.styleFrom(
+                          shape: shape,
+                          backgroundColor: c.accent,
+                          foregroundColor: c.onAccent,
+                        ),
+                        onPressed: canSubmit
+                            ? () => _done(widget.chat.answerClarify(answers))
+                            : null,
+                        child: Text(
+                          questions.length > 1
+                              ? 'Apply selected'
+                              : ngL.ng_answer,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   List<Widget> _body(NgColors c, NgInputRequest r) {
     switch (r.kind) {
       case NgRequestKind.setupBeat:
@@ -6110,67 +6670,7 @@ class _InputPanelState extends State<_InputPanel> {
           ),
         ];
       case NgRequestKind.clarify:
-        return [
-          for (var i = 0; i < r.questions.length; i++) ...[
-            if (r.questions.length > 1 || r.questions[i].question.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Text(
-                  r.questions[i].question,
-                  style: NgType.label.copyWith(color: c.text),
-                ),
-              ),
-            if (r.questions[i].choices.isNotEmpty)
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final choice in r.questions[i].choices)
-                    FilterChip(
-                      label: Text(choice),
-                      selected: _picked[i].contains(choice),
-                      onSelected: (on) => setState(() {
-                        if (!r.questions[i].multiSelect) _picked[i].clear();
-                        on ? _picked[i].add(choice) : _picked[i].remove(choice);
-                      }),
-                    ),
-                ],
-              ),
-            const SizedBox(height: 8),
-            NgField(
-              controller: _answers[i],
-              hint: r.questions[i].choices.isEmpty
-                  ? ngL.ng_your_answer
-                  : ngL.ng_or_type_an_answer,
-            ),
-            const SizedBox(height: 12),
-          ],
-          Row(
-            children: [
-              TextButton(
-                onPressed: () => _done(widget.chat.cancelClarify()),
-                child: Text(ngL.ng_skip),
-              ),
-              const Spacer(),
-              FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: c.accent,
-                  foregroundColor: c.onAccent,
-                  shape: const StadiumBorder(),
-                ),
-                onPressed: () => _done(
-                  widget.chat.answerClarify([
-                    for (var i = 0; i < r.questions.length; i++)
-                      _answers[i].text.trim().isNotEmpty
-                          ? [_answers[i].text.trim()]
-                          : _picked[i].toList(),
-                  ]),
-                ),
-                child: Text(ngL.ng_answer),
-              ),
-            ],
-          ),
-        ];
+        return const [];
       case NgRequestKind.secret:
         return [
           NgField(controller: _text, obscure: r.masked, autofocus: true),
@@ -6231,4 +6731,38 @@ class _NoListenable implements Listenable {
   void addListener(VoidCallback listener) {}
   @override
   void removeListener(VoidCallback listener) {}
+}
+
+typedef _SurfaceSubmit = Future<void> Function(int, Map<String, Object>, int?);
+
+Widget _surfaceGroup(
+  NgA2uiCard group,
+  _SurfaceSubmit? submit,
+  TextStyle style,
+) {
+  Widget preview(NgA2uiCard surface, int? index) => A2uiPreview(
+    key: ValueKey((group.rowId, index)),
+    code: '',
+    card: surface.card,
+    messages: surface.messages,
+    fallback: Text(
+      '${surface.card["title"]} · This card could not be displayed.',
+    ),
+    onSubmit: submit == null
+        ? null
+        : (values) => submit(group.rowId, values, index),
+  );
+  if (group.parts.isEmpty) return preview(group, null);
+  var index = 0;
+  return Column(
+    key: ValueKey(group.rowId),
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      for (final part in group.parts)
+        if (part is NgA2uiCard)
+          preview(part, index++)
+        else if (part is String)
+          A2uiReport(text: part, style: style, openLinks: true),
+    ],
+  );
 }

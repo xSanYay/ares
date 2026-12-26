@@ -118,35 +118,71 @@ class _ModelSheetState extends State<_ModelSheet> {
   String? _providerFilter;
   bool _switching = false;
 
+  bool _loading = false;
+  bool _initialized = false;
+
   @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_initialized) return;
+    _initialized = true;
+    _load();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool refresh = false}) async {
+    if (_loading || !mounted) return;
+    final scope = NgScope.of(context);
+    final gateway = widget.chat.gateway;
+    final visibility = ModelPickerVisibilityStore.read(
+      scope.prefs,
+      ModelPickerVisibilityStore.identityOf(gateway.connection),
+    );
+    final cached = ModelPickerInventoryCache.read(
+      scope.prefs,
+      gateway.connection,
+      visibility,
+    );
+    setState(() {
+      _visibility = visibility;
+      _error = null;
+      if (cached != null) {
+        _providers = parseModelOptions(cached.options);
+        _configuredSlugs = cached.automaticallyConfiguredSlugs;
+      }
+    });
+    if (!refresh && cached != null) return;
+    setState(() => _loading = true);
     try {
-      final scope = NgScope.of(context);
-      // Automatic (the gateway's configured signal, trusted only when the
-      // dashboard confirms explicit_only) plus this connection and profile's
-      // Model picker settings decide which providers are offered.
-      final visibility = ModelPickerVisibilityStore.read(
-        scope.prefs,
-        ModelPickerVisibilityStore.identityOf(scope.connection),
-      );
-      final inventory = await loadModelPickerInventory(
-        ModelPickerSource.dashboard(scope.gateway.dashboard),
+      final inventory = await ModelPickerInventoryCache.load(
+        ModelPickerSource.dashboard(gateway.dashboard),
+        preferences: scope.prefs,
+        connection: gateway.connection,
         visibility: visibility,
+        refresh: refresh,
+        isCurrent: () => gateway.workspace.isCurrent,
       );
-      if (mounted) {
+      if (mounted && gateway.workspace.isCurrent) {
         setState(() {
           _providers = parseModelOptions(inventory.options);
           _configuredSlugs = inventory.automaticallyConfiguredSlugs;
-          _visibility = visibility;
         });
       }
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _pickEffort(String effort) async {
+    if (_switching || effort == widget.chat.reasoningEffort) return;
+    setState(() => _switching = true);
+    try {
+      await widget.chat.setReasoning(effort);
+    } catch (error) {
+      if (mounted) ngToast(context, ngL.ng_couldn_t_switch_model(error));
+    } finally {
+      if (mounted) setState(() => _switching = false);
     }
   }
 
@@ -277,9 +313,17 @@ class _ModelSheetState extends State<_ModelSheet> {
     Widget modelTile(NgModelChoice m) {
       final current =
           m.model == chat.model &&
-          (chat.provider == null || chat.provider == m.provider);
+          (chat.provider == m.provider ||
+              (chat.provider == null &&
+                  all.values
+                          .where((choice) => choice.model == m.model)
+                          .length ==
+                      1));
       final isStarred = starred.contains(m.key);
       return ListTile(
+        selected: current,
+        selectedTileColor: c.accentSoft,
+        enabled: !_switching,
         dense: true,
         contentPadding: const EdgeInsets.symmetric(horizontal: 20),
         leading: Icon(
@@ -298,7 +342,7 @@ class _ModelSheetState extends State<_ModelSheet> {
             color: isStarred ? c.warning : c.text3,
             size: 20,
           ),
-          onPressed: () => _toggleStar(m.key),
+          onPressed: _switching ? null : () => _toggleStar(m.key),
         ),
         onTap: _switching ? null : () => _pick(m),
       );
@@ -312,10 +356,23 @@ class _ModelSheetState extends State<_ModelSheet> {
         controller: scroll,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-            child: Text(
-              ngL.ng_model,
-              style: NgType.title.copyWith(color: c.text),
+            padding: const EdgeInsetsDirectional.only(start: 20, end: 12),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    ngL.ng_model,
+                    style: NgType.title.copyWith(color: c.text),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Refresh models',
+                  onPressed: _loading || _switching
+                      ? null
+                      : () => _load(refresh: true),
+                  icon: const Icon(Icons.refresh),
+                ),
+              ],
             ),
           ),
           Padding(
@@ -324,7 +381,6 @@ class _ModelSheetState extends State<_ModelSheet> {
               key: const ValueKey('ng-model-sheet-management'),
               icon: Icons.tune,
               title: ngL.ng_model_management,
-              subtitle: ngL.ng_default_fallback_and_auxiliary_models,
               onTap: () {
                 final scope = NgScope.of(context);
                 final navigator = Navigator.of(context);
@@ -341,29 +397,34 @@ class _ModelSheetState extends State<_ModelSheet> {
             ),
           ),
           Padding(
-            padding: EdgeInsets.symmetric(horizontal: 16),
-            child: NgSectionLabel(ngL.ng_thinking_2),
-          ),
-          SizedBox(
-            height: 40,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 18),
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                for (final (wire, label) in ngEfforts.skip(2))
-                  Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: ChoiceChip(
-                      label: Text(label),
-                      selected: chat.reasoningEffort == wire,
-                      showCheckmark: false,
-                      shape: const StadiumBorder(),
-                      onSelected: (_) async {
-                        await chat.setReasoning(wire);
-                        if (mounted) setState(() {});
-                      },
-                    ),
-                  ),
+                NgSectionLabel(ngL.ng_thinking_2),
+                Wrap(
+                  spacing: 6,
+                  children: [
+                    for (final (wire, label) in ngEfforts)
+                      ChoiceChip(
+                        label: Text(
+                          chat.reasoningEffort == wire
+                              ? ngRouteEffortLabel(
+                                  wire,
+                                  chat.reasoningEffortWire,
+                                )
+                              : label,
+                        ),
+                        selected: chat.reasoningEffort == wire,
+                        selectedColor: c.accentSoft,
+                        onSelected: _switching
+                            ? null
+                            : (selected) {
+                                if (selected) _pickEffort(wire);
+                              },
+                      ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -429,13 +490,13 @@ class _ModelSheetState extends State<_ModelSheet> {
                 ngL.ng_couldn_t_load_models(_error ?? ''),
                 style: NgType.bodySmall.copyWith(color: c.danger),
               ),
-            )
-          else if (shownProviders == null)
+            ),
+          if (shownProviders == null && _error == null)
             const Padding(
               padding: EdgeInsets.all(32),
               child: Center(child: CircularProgressIndicator()),
             )
-          else if (shownProviders.isEmpty)
+          else if (shownProviders?.isEmpty == true)
             Padding(
               padding: const EdgeInsets.all(20),
               child: Text(
@@ -445,7 +506,7 @@ class _ModelSheetState extends State<_ModelSheet> {
                 style: NgType.bodySmall.copyWith(color: c.text3),
               ),
             )
-          else ...[
+          else if (shownProviders != null) ...[
             if (q.isEmpty) ...[
               if (starred.any(all.containsKey)) ...[
                 Padding(

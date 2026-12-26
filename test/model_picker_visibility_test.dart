@@ -84,6 +84,68 @@ List<ModelPickerPair> _pairs(ModelPickerInventory inventory) => [
 ];
 
 void main() {
+  test(
+    'persistent picker inventory survives reload and a failed refresh',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final connection = SavedConnection(
+        id: 'cache',
+        label: 'Gateway',
+        host: 'gateway.example',
+        port: 9119,
+        apiKey: '',
+        gatewayProfile: 'personal',
+      );
+      var reads = 0;
+      var offline = false;
+      final source = ModelPickerSource(
+        confirmExplicitOnly: () async => true,
+        fetch: ({required explicitOnly}) async {
+          reads++;
+          if (offline) throw StateError('offline');
+          return _unfiltered();
+        },
+      );
+      Future<ModelPickerInventory> load({bool refresh = false}) =>
+          ModelPickerInventoryCache.load(
+            source,
+            preferences: prefs,
+            connection: connection,
+            visibility: ModelPickerVisibility.empty,
+            refresh: refresh,
+          );
+      final original = await load();
+      final persisted = reads;
+      await prefs.reload();
+      offline = true;
+      expect(
+        (await load()).automaticallyConfiguredSlugs,
+        original.automaticallyConfiguredSlugs,
+      );
+      expect(reads, persisted);
+      await expectLater(load(refresh: true), throwsStateError);
+      expect((await load()).providers, isNotEmpty);
+      expect(
+        ModelPickerInventoryCache.read(
+          prefs,
+          connection.copyWith(gatewayProfile: 'work'),
+          ModelPickerVisibility.empty,
+        ),
+        isNull,
+      );
+      await ModelPickerInventoryCache.forget(prefs, connection.id);
+      expect(
+        ModelPickerInventoryCache.read(
+          prefs,
+          connection,
+          ModelPickerVisibility.empty,
+        ),
+        isNull,
+      );
+    },
+  );
+
   group('ModelPickerInventory', () {
     test('trusts authenticated rows only when explicit filtering is '
         'confirmed', () {

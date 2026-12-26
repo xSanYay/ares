@@ -1,7 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="personal_capture_label">Ares • Save to Personal</string>
+    <string name="personal_capture_description">Assign the volume keys shortcut to this service. While unlocked, hold both volume keys to save the screen in Pictures/Ares and send it to your Personal profile for analysis. Only use it on screens you want to share.</string>
     <string name="shortcut_quick_chat_short">New Quick Chat</string>
     <string name="shortcut_quick_chat_long">Start a new Ares Quick Chat</string>
     <string name="hermes_volume_shortcut_label">Hermes volume shortcut</string>
     <string name="hermes_volume_shortcut_description">Press Volume Down three times while the phone is unlocked to open Hermes voice. Volume buttons keep their normal behavior.</string>
+    <string name="ares_widget_title">Ares</string>
+    <string name="ares_widget_description">Chat updates and pending actions</string>
+    <string name="ares_widget_refresh">Refresh updates</string>
+    <string name="ares_widget_new_chat">+ New chat</string>
+    <string name="ares_widget_empty">No unread updates</string>
+    <string name="ares_widget_waiting">Open Ares to connect</string>
+    <string name="ares_widget_refreshing">Checking for updates…</string>
 </resources>

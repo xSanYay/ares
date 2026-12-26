@@ -20,17 +20,24 @@ import '../../core/widgets/hermes_profile_picker.dart';
 import '../../core/services/hermes_deeplink.dart';
 import '../../core/services/wake_voice_request.dart';
 import '../data/nextgen_gateway.dart';
+import '../data/agent_activity.dart';
 import '../data/agent_inbox.dart';
+import '../data/home_widget.dart';
 import '../data/chat_controller.dart';
 import '../nextgen_preferences.dart';
 import '../theme/nextgen_theme.dart';
+import '../theme/profile_color.dart';
+import 'agent_activity_island.dart';
 import 'agent_home_page.dart';
+import 'agent_profile_grid.dart' show humanizeAgentProfile;
 import 'capabilities_page.dart';
 import 'brand.dart';
 import 'chat_view.dart';
 import 'insights_page.dart';
 import 'more_page.dart';
 import 'nextgen_scope.dart';
+import 'panel_swipe.dart';
+import 'parallel_chat_pane.dart';
 import 'scheduled_page.dart';
 import 'sessions_sidebar.dart';
 import 'widgets.dart';
@@ -55,7 +62,7 @@ class NgMainPage extends StatefulWidget {
   final AndroidLaunchIntentService? launchIntents;
   final bool coldStart;
   final bool agentHomepage;
-  final ({String? sessionId, bool workspace})? agentEntry;
+  final NgAgentEntry? agentEntry;
 
   @override
   State<NgMainPage> createState() => _NgMainPageVisitState();
@@ -95,7 +102,7 @@ class _NgMainContent extends StatefulWidget {
   final AndroidLaunchIntentService? launchIntents;
   final bool Function() takeColdStart;
   final bool agentHomepage;
-  final ({String? sessionId, bool workspace})? agentEntry;
+  final NgAgentEntry? agentEntry;
 
   @override
   State<_NgMainContent> createState() => _NgMainPageState();
@@ -109,6 +116,7 @@ class _NgMainPageState extends State<_NgMainContent>
   /// between the modal drawer (compact) and the docked pane (wide) as the
   /// window crosses the expanded breakpoint.
   final _sidebarKey = GlobalKey<NgSessionsSidebarState>();
+
   bool _focusDrawerSearch = false;
 
   /// Whether the user collapsed the docked sidebar on a wide window. Reset
@@ -130,6 +138,7 @@ class _NgMainPageState extends State<_NgMainContent>
   bool _landing = false;
   late bool _agentWorkspace = widget.agentEntry?.workspace ?? false;
   bool _foreground = true;
+  bool _activityTaskOpen = false;
   NextGenGateway? _notificationGateway;
   Object? _notificationMutation;
 
@@ -159,6 +168,7 @@ class _NgMainPageState extends State<_NgMainContent>
       });
     }
     nextGenOpenRequest.addListener(_onOpenRequest);
+    nextGenWidgetChat.addListener(_onWidgetChat);
     nextGenNotificationAnswer.addListener(_onNotificationAnswer);
   }
 
@@ -174,6 +184,7 @@ class _NgMainPageState extends State<_NgMainContent>
       HermesDeepLinkService.shared.pendingLink.removeListener(deepLinkListener);
     }
     nextGenOpenRequest.removeListener(_onOpenRequest);
+    nextGenWidgetChat.removeListener(_onWidgetChat);
     nextGenNotificationAnswer.removeListener(_onNotificationAnswer);
     _requestSub?.cancel();
     _withdrawnSub?.cancel();
@@ -198,6 +209,10 @@ class _NgMainPageState extends State<_NgMainContent>
     final share = widget.shareIntents?.takePendingShare();
     final quick = widget.launchIntents?.takePendingQuickChat() ?? false;
     if (share == null && !quick) return;
+    if (share?.personalAssistant == true) {
+      if (NgScope.of(context).gateway.profile != 'personal') return;
+      _agentWorkspace = false;
+    }
     _scaffold.currentState?.closeDrawer();
     _openId(null, '', initialText: share?.text);
     _sharedPayload = share;
@@ -246,6 +261,25 @@ class _NgMainPageState extends State<_NgMainContent>
       }
     }
     return request.sessionId;
+  }
+
+  void _onWidgetChat() {
+    final request = nextGenWidgetChat.value;
+    if (!mounted || request == null || _sessions == null) return;
+    final gateway = _watchedGateway;
+    if (gateway == null ||
+        gateway.connection.id != request.connectionId ||
+        gateway.profile != request.profile ||
+        !gateway.workspace.isCurrent)
+      return;
+    nextGenWidgetChat.value = null;
+    _scaffold.currentState?.closeDrawer();
+    _agentWorkspace = true;
+    if (_chat?.storedId == request.sessionId) {
+      setState(() => _landing = false);
+      return;
+    }
+    _openId(request.sessionId, '', readAfterLoad: true);
   }
 
   void _onOpenRequest() {
@@ -314,6 +348,8 @@ class _NgMainPageState extends State<_NgMainContent>
             requested ??
             (action || external || answering || entry == null
                 ? id
+                : entry.fresh
+                ? null
                 : entry.sessionId ??
                       NextGenPreferences.lastSession(
                         scope.prefs,
@@ -324,6 +360,9 @@ class _NgMainPageState extends State<_NgMainContent>
           selected,
           '',
           initial: true,
+          startedFreshFromDigest:
+              selected == null && (entry?.startedFreshFromDigest ?? false),
+          initialText: entry?.initialText,
           readAfterLoad: entry?.sessionId != null,
         );
       }
@@ -371,15 +410,15 @@ class _NgMainPageState extends State<_NgMainContent>
       _cancelAttention();
       // Catch the open chat up on what the socket may have missed, and drop
       // questions another device answered meanwhile (the needs-you mark).
+      final gateway = NgScope.of(context).gateway;
+      gateway.resumeConnection();
       chat?.resync();
-      unawaited(NgScope.of(context).gateway.revalidateOpenRequests());
+      unawaited(gateway.revalidateOpenRequests());
     }
     if (_foreground) {
       _sessions?.currentId = _landing || identical(chat, _waitingToRead)
           ? null
           : chat?.storedId;
-      final scope = NgScope.of(context);
-      if (!scope.gateway.state.isConnected) scope.gateway.retry();
       unawaited(_sessions?.refresh());
     }
   }
@@ -389,6 +428,7 @@ class _NgMainPageState extends State<_NgMainContent>
     String title, {
     bool initial = false,
     bool readAfterLoad = false,
+    bool startedFreshFromDigest = false,
     String? workingDirectory,
     String? initialText,
   }) {
@@ -417,6 +457,7 @@ class _NgMainPageState extends State<_NgMainContent>
         title: title,
         workingDirectory: workingDirectory,
         initialText: initialText,
+        startedFreshFromDigest: startedFreshFromDigest,
         onCreated: (stored) {
           unawaited(
             NextGenPreferences.setLastSession(
@@ -595,6 +636,9 @@ class _NgMainPageState extends State<_NgMainContent>
     _withdrawnSub = scope.gateway.withdrawnRequests.listen(_cancelRequest);
     _watchedGateway?.removeListener(_onGatewayChanged);
     _watchedGateway = scope.gateway..addListener(_onGatewayChanged);
+    _widgetRequests = null;
+    _widgetScope = scope;
+    _syncWidgetActions(scope);
   }
 
   String? _storedFor(NgScope scope, String? runtime) => runtime == null
@@ -679,7 +723,30 @@ class _NgMainPageState extends State<_NgMainContent>
 
   /// A request redelivered after a reconnect may be the one an approval
   /// button is waiting for.
-  void _onGatewayChanged() => _answerPending();
+  String? _widgetRequests;
+  NgScope? _widgetScope;
+
+  void _syncWidgetActions(NgScope scope) {
+    if (!AresHomeWidget.supported || !scope.gateway.state.isConnected) return;
+    final signature = scope.gateway.openRequests.values
+        .map((request) {
+          final runtime = request.sessionId;
+          return (
+            request.id,
+            runtime == null ? null : scope.gateway.storedIdFor(runtime),
+          );
+        })
+        .join('\n');
+    if (_widgetRequests == signature) return;
+    _widgetRequests = signature;
+    unawaited(AresHomeWidget.showActions(scope.connManager, scope.gateway));
+  }
+
+  void _onGatewayChanged() {
+    _answerPending();
+    final scope = _widgetScope;
+    if (mounted && scope != null) _syncWidgetActions(scope);
+  }
 
   void _cancelRequest(String id) {
     final posted = _postedRequests.remove(id);
@@ -1187,6 +1254,9 @@ class _NgMainPageState extends State<_NgMainContent>
     String? profile,
     String? sessionId, {
     bool workspace = false,
+    bool fresh = false,
+    bool startedFreshFromDigest = false,
+    String? initialText,
   }) async {
     final scope = NgScope.of(context);
     if (!choices.isCurrent ||
@@ -1203,20 +1273,29 @@ class _NgMainPageState extends State<_NgMainContent>
         profile,
         sessionId,
         workspace: workspace,
+        fresh: fresh,
+        startedFreshFromDigest: startedFreshFromDigest,
+        initialText: initialText,
       );
       return;
     }
 
-    if (sessionId != null && sessionId != _chat?.storedId) {
-      if (_chat?.running == true) {
-        ngToast(context, ngL.ng_running);
-        if (!workspace) return;
-      }
+    if (!workspace &&
+        sessionId != null &&
+        sessionId != _chat?.storedId &&
+        _chat?.running == true) {
+      ngToast(context, ngL.ng_running);
+      return;
     }
     _agentWorkspace = workspace;
-    if (sessionId != null &&
-        sessionId != _chat?.storedId &&
-        _chat?.running != true) {
+    if (fresh) {
+      _openId(
+        null,
+        '',
+        initialText: initialText,
+        startedFreshFromDigest: startedFreshFromDigest,
+      );
+    } else if (sessionId != null && sessionId != _chat?.storedId) {
       _openId(sessionId, '', readAfterLoad: true);
     } else if (_chat case final chat?) {
       _sessions?.currentId = chat.storedId;
@@ -1282,9 +1361,65 @@ class _NgMainPageState extends State<_NgMainContent>
     Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
   }
 
+  Future<void> _openActivityTask(
+    NextGenGateway gateway,
+    NgAgentActivity activity,
+  ) async {
+    if (_activityTaskOpen || !gateway.workspace.isCurrent) return;
+    final scope = NgScope.of(context);
+    if (!scope.gateway.workspace.isCurrent) return;
+    _activityTaskOpen = true;
+    try {
+      final session = Session(
+        id: activity.sessionId,
+        title: activity.title,
+        model: '',
+        source: '',
+        messageCount: 0,
+        isActive: true,
+        preview: '',
+        startedAt: 0,
+      );
+      final cached = identical(gateway, scope.gateway)
+          ? _cache[session.id]
+          : null;
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        showDragHandle: true,
+        builder: (sheetContext) => FractionallySizedBox(
+          heightFactor: .93,
+          child: NgScope(
+            connManager: scope.connManager,
+            gateway: gateway,
+            connections: scope.connections,
+            switchTo: scope.switchTo,
+            addGateway: scope.addGateway,
+            signOut: scope.signOut,
+            reload: scope.reload,
+            signInAgain: scope.signInAgain,
+            child: NgParallelChatPane(
+              gateway: gateway,
+              session: session,
+              existingChat: cached,
+              floatingComposer: true,
+              close: () => Navigator.of(sheetContext).pop(),
+            ),
+          ),
+        ),
+      );
+    } catch (_) {
+      if (mounted) ngToast(context, 'Could not open chat');
+    } finally {
+      _activityTaskOpen = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final chat = _chat;
+    final scope = NgScope.of(context);
     final c = NgColors.of(context);
     final expanded = isExpandedWindow(context);
     // Wide windows dock the sessions sidebar beside the chat; compact and
@@ -1315,33 +1450,51 @@ class _NgMainPageState extends State<_NgMainContent>
 
     final agents = _usesAgentHomepage;
     final showingAgentHome = agents && (_landing || _agentWorkspace);
-    final storedId = chat?.storedId;
-    final workspaceSession = _agentWorkspace && storedId != null
-        ? _sessions?.sessions
-              .where((session) => session.id == storedId)
-              .firstOrNull
-        : null;
     final chatView = chat == null
         ? const SizedBox.shrink()
         : NgChatView(
             key: ObjectKey(chat),
             chat: chat,
             initialSharedPayload: _sharedPayload,
-            onOpenSidebar: _agentWorkspace ? null : toggleSidebar,
+            onOpenSidebar: toggleSidebar,
+            agentActivity: agents
+                ? (detailsHeight) => NgAgentActivityIsland(
+                    gateway: chat.gateway,
+                    loadProfiles: scope.activityProfiles,
+                    currentSessionId: chat.storedId,
+                    currentRuntimeId: chat.runtimeId,
+                    detailsHeight: detailsHeight,
+                    onOpen: (gateway, activity) =>
+                        unawaited(_openActivityTask(gateway, activity)),
+                  )
+                : null,
             agentsHeader: _agentWorkspace
                 ? Padding(
                     padding: const EdgeInsetsDirectional.only(start: 12),
-                    child: Text(
-                      chat.title.isNotEmpty
-                          ? chat.title
-                          : workspaceSession != null
-                          ? ngSessionTitle(workspaceSession)
-                          : chat.isNew
-                          ? ngL.ng_new_chat
-                          : ngL.ng_chats,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: NgType.heading.copyWith(color: c.text),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.circle,
+                          size: 8,
+                          color: agentProfileColor(
+                            context,
+                            chat.gateway.profile ?? 'default',
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            chat.title.isEmpty
+                                ? humanizeAgentProfile(
+                                    chat.gateway.profile ?? 'default',
+                                  )
+                                : chat.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: NgType.heading.copyWith(color: c.text),
+                          ),
+                        ),
+                      ],
                     ),
                   )
                 : agents
@@ -1365,13 +1518,39 @@ class _NgMainPageState extends State<_NgMainContent>
 
     final view = showingAgentHome
         ? NgAgentHomePage(
-            onOpenAgent: _openAgent,
             onOpenWorkspaceChat: (choices, profile, id) =>
                 _openAgent(choices, profile, id, workspace: true),
+            onNewWorkspaceChat: (choices, profile, draft) => _openAgent(
+              choices,
+              profile,
+              null,
+              workspace: true,
+              fresh: true,
+              initialText: draft,
+            ),
             onCloseWorkspace: _returnToAgents,
+            onOpenChats: toggleSidebar,
+            onStartFreshChat: (choices, profile) {
+              if (choices != null && profile != scope.gateway.profile) {
+                unawaited(
+                  _openAgent(
+                    choices,
+                    profile,
+                    null,
+                    workspace: true,
+                    fresh: true,
+                    startedFreshFromDigest: true,
+                  ),
+                );
+                return;
+              }
+              _agentWorkspace = true;
+              _openId(null, '', startedFreshFromDigest: true);
+            },
             workspaceOpen: _agentWorkspace,
             workspaceChat: _agentWorkspace ? chatView : null,
             onOpenSettings: () => _go(NgDestination.settings),
+            onOpenMore: () => _go(NgDestination.more),
           )
         : _landing
         ? NgBrandLanding(
@@ -1381,6 +1560,8 @@ class _NgMainPageState extends State<_NgMainContent>
             onOpen: _open,
             onOpenChats: toggleSidebar,
           )
+        : agents
+        ? NgPanelSwipe(onRight: toggleSidebar, child: chatView)
         : chatView;
 
     final systemLeftBackGesture =
@@ -1399,8 +1580,7 @@ class _NgMainPageState extends State<_NgMainContent>
         // the drawer's open-drag recognizer active there lets a left-edge back
         // swipe drag-open the drawer just before _onBack runs, which then sees
         // isDrawerOpen == true and closes it immediately.
-        drawerEnableOpenDragGesture:
-            !systemLeftBackGesture && !showingAgentHome,
+        drawerEnableOpenDragGesture: !systemLeftBackGesture,
         onDrawerChanged: (open) {
           _sessions?.drawerOpen = open || docked;
           if (open) {

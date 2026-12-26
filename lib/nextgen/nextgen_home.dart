@@ -7,6 +7,12 @@ import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 
 import '../core/services/android_share_intent_service.dart';
+import '../core/services/connection_mutation_barrier.dart';
+import '../core/services/dashboard_api_client.dart';
+import '../core/services/model_picker_visibility.dart'
+    show ModelPickerInventoryCache;
+import '../core/services/offline_chat_store.dart';
+import 'ui/widgets.dart' show ngToast;
 import '../core/services/android_launch_intent_service.dart';
 import '../core/services/client_direct_voice.dart';
 import '../core/services/connection_manager.dart';
@@ -14,6 +20,9 @@ import '../core/services/gateway_fleet.dart';
 import '../core/services/hermes_sign_in.dart';
 import '../core/widgets/hermes_profile_picker.dart';
 import '../core/workspace/profile_presentation_store.dart';
+import 'data/agent_inbox.dart';
+import 'data/chat_controller.dart';
+import '../core/utils/session_sources.dart';
 import 'data/nextgen_gateway.dart';
 import 'nextgen_preferences.dart';
 import 'theme/nextgen_theme.dart';
@@ -48,11 +57,13 @@ class _NextGenHomeState extends State<NextGenHome> {
   final Map<String, ({SavedConnection baseline, String? profile})>
   _profileOverrides = {};
   NextGenGateway? _gateway;
+  NgDigestCache _digestCache = NgDigestCache();
   final _parkedProfiles = <String?, NextGenGateway>{};
   String? _loadError;
+  final _digestTurns = <NgChatController, NextGenGateway>{};
 
   bool _coldStart = true;
-  ({String? sessionId, bool workspace})? _agentEntry;
+  NgAgentEntry? _agentEntry;
 
   NgMainPage _mainPage() {
     final cold = _coldStart;
@@ -73,9 +84,143 @@ class _NextGenHomeState extends State<NextGenHome> {
   @override
   void initState() {
     super.initState();
+    widget.shareIntents?.pendingAssistant.addListener(_onAssistant);
+    widget.launchIntents?.pendingWidgetTarget.addListener(_onWidgetTarget);
     nextGenOpenRequest.addListener(_onOpenRequest);
     nextGenConnectionRequest.addListener(_onConnectionRequest);
     unawaited(_reload(select: widget.initialConnectionId));
+  }
+
+  void _onWidgetTarget() {
+    final pending = widget.launchIntents?.pendingWidgetTarget;
+    final target = pending?.value;
+    final connections = _connections;
+    if (target == null || connections == null || !mounted) return;
+    pending!.value = null;
+    final saved = connections
+        .where((row) => row.id == target.connection)
+        .firstOrNull;
+    if (saved == null ||
+        !saved.singleLogin ||
+        ConnectionMutationBarrier.isPending(saved.id))
+      return;
+    final connection = saved.copyWith(
+      gatewayProfile: target.profile,
+      clearGatewayProfile: target.profile == null,
+    );
+    if (connection.gatewayProfile == saved.gatewayProfile) {
+      _profileOverrides.remove(saved.id);
+    } else {
+      _profileOverrides[saved.id] = (baseline: saved, profile: target.profile);
+    }
+    final current = _gateway;
+    if (current != null &&
+        _sameAccess(current.connection, connection) &&
+        current.connection.id == connection.id &&
+        _navigator.currentState != null) {
+      _navigator.currentState!.popUntil((route) => route.isFirst);
+      nextGenWidgetChat.value = (
+        connectionId: connection.id,
+        profile: target.profile,
+        sessionId: target.session,
+      );
+      return;
+    }
+    _agentEntry = (
+      sessionId: target.session,
+      workspace: true,
+      fresh: false,
+      startedFreshFromDigest: false,
+      initialText: null,
+    );
+    _use(
+      connection,
+      force:
+          current != null &&
+          current.connection.id == connection.id &&
+          _sameAccess(current.connection, connection),
+      retainProfile: true,
+    );
+  }
+
+  int _assistantGeneration = 0;
+
+  void _onAssistant() {
+    final service = widget.shareIntents;
+    final draft = service?.pendingAssistant.value;
+    if (service == null || draft == null || _connections == null) return;
+    service.pendingAssistant.value = null;
+    unawaited(_routeAssistant(service, draft, ++_assistantGeneration));
+  }
+
+  Future<void> _routeAssistant(
+    AndroidShareIntentService service,
+    AndroidSharePayload draft,
+    int generation,
+  ) async {
+    final current = _gateway;
+    void unavailable() {
+      if (mounted && generation == _assistantGeneration) {
+        ngToast(
+          context,
+          'Personal is unavailable. Check your gateway and try again.',
+        );
+      }
+    }
+
+    if (current == null ||
+        !current.connection.singleLogin ||
+        !current.workspace.isCurrent) {
+      unavailable();
+      return;
+    }
+    final id = current.connection.id;
+    final account = ConnectionMutationBarrier.capture(id);
+    bool valid() =>
+        mounted &&
+        generation == _assistantGeneration &&
+        ConnectionMutationBarrier.isCurrent(id, account);
+    if (current.profile != 'personal') {
+      final route = current.workspace.route();
+      try {
+        final names = await DashboardApiClient.profilesFromDashboard(
+          current.dashboard,
+        ).timeout(const Duration(seconds: 8));
+        if (!valid() || !identical(current, _gateway)) return;
+        if (!names.contains('personal') || !current.workspace.isCurrent) {
+          unavailable();
+          return;
+        }
+        await _switchHermesProfile(
+          HermesProfileChoices(
+            owner: current.workspace,
+            route: route,
+            names: const {'personal': 'personal'},
+          ),
+          'personal',
+          openAgent: true,
+          fresh: true,
+        );
+      } catch (_) {
+        unavailable();
+        return;
+      }
+    } else {
+      _navigator.currentState?.popUntil((route) => route.isFirst);
+    }
+    // The old profile can still have a mounted listener until the next frame.
+    final target = _gateway;
+    await WidgetsBinding.instance.endOfFrame;
+    if (!valid() || !identical(target, _gateway)) return;
+    if (target == null ||
+        target.connection.id != id ||
+        target.profile != 'personal' ||
+        !target.workspace.isCurrent ||
+        !_sameAccessExceptProfile(current.connection, target.connection)) {
+      unavailable();
+      return;
+    }
+    service.pendingShare.value = draft;
   }
 
   /// Switches to the connection something owned by it is waiting for.
@@ -128,6 +273,8 @@ class _NextGenHomeState extends State<NextGenHome> {
 
   @override
   void dispose() {
+    widget.shareIntents?.pendingAssistant.removeListener(_onAssistant);
+    widget.launchIntents?.pendingWidgetTarget.removeListener(_onWidgetTarget);
     nextGenOpenRequest.removeListener(_onOpenRequest);
     nextGenConnectionRequest.removeListener(_onConnectionRequest);
     _gateway?.dispose();
@@ -136,6 +283,10 @@ class _NextGenHomeState extends State<NextGenHome> {
   }
 
   void _disposeParkedProfiles() {
+    for (final turn in _digestTurns.keys) {
+      turn.dispose();
+    }
+    _digestTurns.clear();
     for (final gateway in _parkedProfiles.values) {
       gateway.dispose();
     }
@@ -204,6 +355,12 @@ class _NextGenHomeState extends State<NextGenHome> {
         _loadError = null;
       });
       _use(pick, force: force, remember: !automatic);
+      if (widget.shareIntents?.pendingAssistant.value != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _onAssistant();
+        });
+      }
+      _onWidgetTarget();
       // A connection request that arrived before the list loaded.
       if (nextGenConnectionRequest.value != null) _onConnectionRequest();
     } catch (e) {
@@ -224,6 +381,7 @@ class _NextGenHomeState extends State<NextGenHome> {
       current?.dispose();
       _disposeParkedProfiles();
       _startedOnPrimary = false;
+      _digestCache = NgDigestCache();
       setState(() => _gateway = null);
       unawaited(
         NextGenPreferences.setCurrentConnectionId(_manager.prefs, null),
@@ -258,6 +416,7 @@ class _NextGenHomeState extends State<NextGenHome> {
       _parkedProfiles[current.profile] = current;
     } else {
       _disposeParkedProfiles();
+      _digestCache = NgDigestCache();
     }
     final next =
         reused ??
@@ -323,12 +482,142 @@ class _NextGenHomeState extends State<NextGenHome> {
     _use(target);
   }
 
+  Future<String?> _sendFromDigest(String profile, String text) async {
+    final current = _gateway;
+    if (current == null || !current.workspace.isCurrent) return null;
+    final gateway = current.profile == profile
+        ? current
+        : _parkedGateway(current, profile);
+    final sessions = await gateway.api.getSessionsPage(limit: 30, offset: 0);
+    if (!mounted ||
+        !gateway.workspace.isCurrent ||
+        !identical(_gateway, current)) {
+      return null;
+    }
+    final chats = sessions.sessions.where(
+      (session) =>
+          !session.archived &&
+          !session.isLocalDraft &&
+          session.source != 'cron_output' &&
+          !isCronSession(session) &&
+          !isInternalListingSession(session),
+    );
+    final last = NextGenPreferences.lastSession(
+      _manager.prefs,
+      current.connection.id,
+      profile: profile,
+    );
+    final destination =
+        chats.where((session) => session.id == last).firstOrNull ??
+        chats.firstOrNull;
+    var submitting = false;
+    NgChatController createTurn(String? sessionId) {
+      late final NgChatController turn;
+      void release() {
+        if (_digestTurns.remove(turn) != null) turn.dispose();
+      }
+
+      turn = NgChatController(
+        gateway,
+        sessionId: sessionId,
+        onTurnFinished: () {
+          if (!submitting) return;
+          final id = turn.storedId;
+          if (id != null && !turn.lastTurnFailed && !turn.lastTurnInterrupted) {
+            unawaited(_markDigestReplyUnread(gateway, id));
+          }
+          scheduleMicrotask(release);
+        },
+      );
+      // Prepare and submit separately so a replay of an earlier turn cannot
+      // complete this Digest send.
+      _digestTurns[turn] = gateway;
+      return turn;
+    }
+
+    final busy = _digestTurns.entries.any(
+      (entry) =>
+          identical(entry.value, gateway) &&
+          entry.key.storedId == destination?.id,
+    );
+    var turn = createTurn(busy ? null : destination?.id);
+    void release() {
+      if (_digestTurns.remove(turn) != null) turn.dispose();
+    }
+
+    try {
+      if (turn.storedId != null) {
+        await turn.open();
+        if (!_digestTurns.containsKey(turn)) return null;
+        if (turn.running) {
+          release();
+          turn = createTurn(null);
+        }
+      }
+      submitting = true;
+      final sent = await turn.send(text);
+      if (!sent) release();
+      final id = turn.storedId;
+      if (sent && id != null) {
+        await NextGenPreferences.setLastSession(
+          _manager.prefs,
+          current.connection.id,
+          id,
+          profile: profile,
+        );
+      }
+      return sent ? id : null;
+    } catch (_) {
+      release();
+      rethrow;
+    }
+  }
+
+  NextGenGateway _parkedGateway(NextGenGateway current, String profile) =>
+      _parkedProfiles.putIfAbsent(profile, () {
+        final connection = current.connection.copyWith(gatewayProfile: profile);
+        return (widget.testGatewayFactory?.call(connection) ??
+              NextGenGateway(connection))
+          ..setProfileVisible(false);
+      });
+
+  Future<List<NextGenGateway>> _activityProfiles(NextGenGateway current) async {
+    if (!current.connection.singleLogin || !identical(_gateway, current)) {
+      return const [];
+    }
+    final profiles = await current.api.listProfiles();
+    if (!mounted ||
+        !identical(_gateway, current) ||
+        !current.workspace.isCurrent) {
+      return const [];
+    }
+    return [
+      for (final profile in profiles.toSet())
+        if (profile != (current.profile ?? 'default'))
+          (_parkedProfiles[profile == 'default' ? null : profile] ??
+                _parkedGateway(current, profile))
+            ..start(),
+    ];
+  }
+
+  Future<void> _markDigestReplyUnread(NextGenGateway gateway, String id) async {
+    if (!gateway.workspace.isCurrent) return;
+    try {
+      await gateway.api.setSessionUnread(id, unread: true);
+    } catch (_) {
+      // The server may already have recorded the unread reply.
+    }
+  }
+
   Future<void> _switchHermesProfile(
     HermesProfileChoices choices,
     String? profile, {
     String? sessionId,
     bool openAgent = false,
     bool workspace = false,
+    bool fresh = false,
+    bool startedFreshFromDigest = false,
+    String? initialText,
   }) async {
     final current = _gateway;
     if (current == null ||
@@ -364,7 +653,15 @@ class _NextGenHomeState extends State<NextGenHome> {
     } else {
       _profileOverrides[connection.id] = (baseline: baseline, profile: profile);
     }
-    if (openAgent) _agentEntry = (sessionId: sessionId, workspace: workspace);
+    if (openAgent) {
+      _agentEntry = (
+        sessionId: sessionId,
+        workspace: workspace,
+        fresh: fresh,
+        startedFreshFromDigest: startedFreshFromDigest,
+        initialText: initialText,
+      );
+    }
     _navigator.currentState?.popUntil((r) => r.isFirst);
     _use(
       connection,
@@ -392,7 +689,9 @@ class _NextGenHomeState extends State<NextGenHome> {
           onCancel: () => Navigator.of(context).pop(),
           onConnected: (saved) async {
             Navigator.of(context).popUntil((r) => r.isFirst);
-            // A fresh sign-in replaces the gateway even when the id matches.
+            // An account on this URL may have changed during the new sign-in.
+            await OfflineChatStore.forget(saved.id);
+            await ModelPickerInventoryCache.forget(_manager.prefs, saved.id);
             await _reload(select: saved.id, force: true);
           },
         ),
@@ -419,6 +718,7 @@ class _NextGenHomeState extends State<NextGenHome> {
       }
     }
     await _manager.deleteConnection(connection.id);
+    await NgDigestCache.forget(connection);
     _navigator.currentState?.popUntil((r) => r.isFirst);
     await _reload(force: true);
   }
@@ -460,16 +760,30 @@ class _NextGenHomeState extends State<NextGenHome> {
     return NgScope(
       connManager: _manager,
       gateway: gateway,
+      digestCache: _digestCache,
       connections: connections,
       switchTo: _switchTo,
       switchProfile: _switchHermesProfile,
-      openAgent: (choices, profile, sessionId, {required workspace}) =>
-          _switchHermesProfile(
+      sendFromDigest: _sendFromDigest,
+      activityProfiles: _activityProfiles,
+      openAgent:
+          (
+            choices,
+            profile,
+            sessionId, {
+            required workspace,
+            required fresh,
+            startedFreshFromDigest = false,
+            initialText,
+          }) => _switchHermesProfile(
             choices,
             profile,
             sessionId: sessionId,
             openAgent: true,
             workspace: workspace,
+            fresh: fresh,
+            startedFreshFromDigest: startedFreshFromDigest,
+            initialText: initialText,
           ),
       switchOverviewGateway: _switchOverviewGateway,
       addGateway: () => _connectFlow(),

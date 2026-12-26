@@ -414,30 +414,64 @@ void main() {
     }
   });
 
-  group('Markdown chunks', () {
-    test('short text stays whole', () {
-      expect(ngMarkdownChunks('one\n\ntwo'), ['one\n\ntwo']);
-    });
+  testWidgets('keeps long reply references and formats expanded reports', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final gateway = NextGenGateway(_conn());
+    final chat = NgChatController(gateway, sessionId: 'markdown');
+    addTearDown(gateway.dispose);
+    addTearDown(chat.dispose);
+    final answer =
+        '[Read the source][source]\n\n'
+        '${List.filled(16, 'A regular paragraph with details. ' * 10).join('\n\n')}'
+        '\n\n[source]: https://example.com/source';
+    chat.items.addAll([
+      NgAssistantItem('long-markdown', open: false)..text = answer,
+      NgSystemItem(
+        'report',
+        kind: NgSystemKind.cron,
+        body: '''
+## Daily report
 
-    test('long text splits at paragraphs and rejoins exactly', () {
-      final text = List.generate(
-        40,
-        (i) => 'Paragraph $i ${'w' * 200}',
-      ).join('\n\n');
-      final chunks = ngMarkdownChunks(text);
-      expect(chunks.length, greaterThan(2));
-      expect(chunks.join('\n\n'), text);
-    });
+- **Ready** for review
 
-    test('never splits before an indented continuation', () {
-      final text = List.generate(
-        30,
-        (i) => '- item $i ${'w' * 200}\n\n    continued $i',
-      ).join('\n\n');
-      for (final chunk in ngMarkdownChunks(text)) {
-        expect(chunk.startsWith(' '), isFalse);
-      }
-    });
+| Topic | Status |
+| --- | --- |
+| Sync | Complete |
+''',
+      )..expanded = true,
+    ]);
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        theme: nextGenTheme(Brightness.light, NextGenLook.instance),
+        home: NgScope(
+          connManager: ConnectionManager(prefs),
+          gateway: gateway,
+          connections: [gateway.connection],
+          switchTo: (_) async {},
+          addGateway: () async {},
+          signOut: (_) async {},
+          reload: () async {},
+          signInAgain: () async {},
+          child: NgChatView(chat: chat),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(
+      find.byWidgetPredicate((w) => w is MarkdownBody && w.data == answer),
+      findsOneWidget,
+    );
+    expect(find.text('Daily report', findRichText: true), findsOneWidget);
+    expect(find.textContaining('Ready', findRichText: true), findsOneWidget);
+    expect(find.byType(Table), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
   });
 
   test('a full page drops the partial turn at its start', () {

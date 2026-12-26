@@ -7,6 +7,50 @@ import 'package:hermes_android/core/services/local_voice_recorder.dart';
 
 void main() {
   test(
+    'a background recording survives detachment and can be reopened',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final root = await Directory.systemTemp.createTemp('voice-background-');
+      addTearDown(() => root.delete(recursive: true));
+      const channel = MethodChannel(
+        'com.hermesagent.hermes_android/voice_draft',
+      );
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var recording = false;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'startBackground':
+            recording = true;
+            return true;
+          case 'isRecording':
+            return recording;
+          case 'stopBackground':
+            recording = false;
+            return null;
+          default:
+            fail('Unexpected call ${call.method}');
+        }
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      LocalVoiceRecorder open() => LocalVoiceRecorder(
+        'background-fixture',
+        backgroundCapture: true,
+        supportDirectory: () async => root,
+      );
+      final first = open();
+      await first.start();
+      await first.close(keepBackgroundRecording: true);
+      expect(recording, isTrue);
+      final reopened = open();
+      expect(await reopened.reattachBackgroundCapture(), isTrue);
+      expect(await reopened.prepareForSend(), await first.path);
+      expect(recording, isFalse);
+      await reopened.close();
+    },
+  );
+
+  test(
     'a corrupt join journal cannot consume or delete a file outside its draft',
     () async {
       final root = await Directory.systemTemp.createTemp(

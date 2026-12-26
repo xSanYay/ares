@@ -1,414 +1,636 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart' show DateFormat;
-import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:flutter/semantics.dart' show CustomSemanticsAction;
+import 'package:intl/intl.dart';
 import 'package:markdown/markdown.dart' as md;
 
+import '../../core/render/a2ui_report.dart';
 import '../data/agent_inbox.dart';
+import '../data/chat_controller.dart';
 import '../nextgen_l10n.dart';
+import '../nextgen_preferences.dart';
 import '../theme/nextgen_theme.dart';
 import 'agent_profile_grid.dart';
+import 'composer_layout.dart';
+import 'sessions_sidebar.dart' show NgOfflineBanner;
 
-/// The home dashboard for unread replies and scheduled results.
 class AgentDigest extends StatefulWidget {
   const AgentDigest({
     super.key,
     required this.messages,
     required this.profiles,
     required this.onMarkRead,
+    required this.onMarkAllRead,
     required this.onRefresh,
-    required this.onTap,
+    required this.onOpenCard,
+    required this.onFilter,
+    required this.onNewChat,
     required this.isLoading,
+    required this.opening,
+    required this.triage,
+    required this.avatarBuilder,
+    this.filter,
     this.error,
-    this.avatarBuilder,
+    this.offline = false,
   });
 
   final List<AgentInboxItem> messages;
   final List<String> profiles;
+  final String? filter;
+  final ValueChanged<String?> onFilter;
+  final ValueChanged<String> onNewChat;
   final ValueChanged<AgentInboxItem> onMarkRead;
+  final VoidCallback onMarkAllRead;
   final Future<void> Function() onRefresh;
-  final ValueChanged<AgentInboxItem> onTap;
+  final ValueChanged<List<AgentInboxItem>> onOpenCard;
   final bool isLoading;
+  final bool opening;
   final Object? error;
-  final Widget Function(BuildContext context, String? profile)? avatarBuilder;
+  final bool offline;
+  final Widget triage;
+  final Widget Function(BuildContext, String) avatarBuilder;
 
   @override
   State<AgentDigest> createState() => _AgentDigestState();
 }
 
 class _AgentDigestState extends State<AgentDigest> {
-  String? _profileFilter;
+  bool _grouped = false;
+  String? _expandedUpdate;
 
   @override
   Widget build(BuildContext context) {
     final colors = NgColors.of(context);
-    final unread = widget.messages.where((item) => item.isUnread).toList();
-    final counts = <String, int>{
-      for (final profile in widget.profiles) profile: 0,
-    };
-    for (final item in unread) {
-      final profile = item.profile ?? 'default';
-      if (counts.containsKey(profile)) {
-        counts.update(profile, (count) => count + 1);
+    final groups = <String, List<AgentInboxItem>>{};
+    final items = widget.messages.where((item) => item.isUnread).toList()
+      ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    final visible = items
+        .where(
+          (item) =>
+              widget.filter == null ||
+              (item.profile ?? 'default') == widget.filter,
+        )
+        .toList();
+    if (_grouped) {
+      for (final item in visible) {
+        (groups[item.profile ?? 'default'] ??= []).add(item);
       }
     }
-    final filter = _profileFilter;
-    final rows = filter != null && counts.containsKey(filter)
-        ? unread.where((item) => (item.profile ?? 'default') == filter).toList()
-        : unread;
-    return Material(
-      color: colors.background,
-      child: RefreshIndicator(
-        color: colors.accentText,
-        backgroundColor: colors.surface,
-        onRefresh: widget.onRefresh,
-        child: CustomScrollView(
-          key: const PageStorageKey('agent-digest'),
-          physics: const AlwaysScrollableScrollPhysics(),
-          slivers: [
-            if (widget.isLoading && widget.messages.isEmpty)
-              SliverToBoxAdapter(
-                child: LinearProgressIndicator(
-                  color: colors.accentText,
-                  backgroundColor: colors.surface,
-                ),
-              ),
-            if (widget.error != null)
-              SliverToBoxAdapter(child: _errorBanner(context)),
+
+    final profileGroups = groups.entries.toList();
+
+    return RefreshIndicator(
+      onRefresh: widget.onRefresh,
+      child: CustomScrollView(
+        key: const PageStorageKey('agent-digest'),
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverToBoxAdapter(child: _profiles(context, items)),
+          if (widget.opening || (widget.isLoading && items.isEmpty))
+            const SliverToBoxAdapter(child: LinearProgressIndicator()),
+          if (widget.offline)
+            const SliverToBoxAdapter(
+              child: NgOfflineBanner(label: 'Offline. Showing saved updates.'),
+            )
+          else if (widget.error != null)
             SliverToBoxAdapter(
-              child: _profileCounts(colors, counts, unread.length),
+              child: ListTile(
+                title: Text(ngL.failed_to_load_messages),
+                trailing: TextButton(
+                  onPressed: widget.onRefresh,
+                  child: Text(ngL.ng_retry),
+                ),
+              ),
             ),
-            if (!widget.isLoading || rows.isNotEmpty)
-              ..._section(context, rows),
-            const SliverToBoxAdapter(child: SizedBox(height: 12)),
-          ],
-        ),
+          SliverToBoxAdapter(child: widget.triage),
+          SliverToBoxAdapter(child: _toolbar(context, items.isNotEmpty)),
+          if (visible.isEmpty && !widget.isLoading)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(
+                  ngL.no_new_messages,
+                  style: NgType.bodySmall.copyWith(color: colors.text2),
+                ),
+              ),
+            ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            sliver: SliverList.builder(
+              itemCount: _grouped ? profileGroups.length : visible.length,
+              itemBuilder: (context, index) {
+                if (!_grouped) {
+                  return _DigestCard(
+                    child: _message(context, visible[index], showProfile: true),
+                  );
+                }
+                final group = profileGroups[index];
+                return _group(context, group.key, group.value);
+              },
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  List<Widget> _section(BuildContext context, List<AgentInboxItem> items) {
+  Widget _profiles(BuildContext context, List<AgentInboxItem> items) {
     final colors = NgColors.of(context);
-    return [
-      SliverToBoxAdapter(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-          child: Semantics(
-            header: true,
-            child: Text(
-              'Unread messages',
-              style: NgType.heading.copyWith(color: colors.text),
-            ),
-          ),
-        ),
-      ),
-      if (items.isEmpty)
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
-            child: ListTile(
-              tileColor: colors.surface,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-                side: BorderSide(color: colors.strokeStrong),
-              ),
-              leading: Icon(Icons.inbox_outlined, color: colors.accentText),
-              title: Text(
-                ngL.no_new_messages,
-                style: NgType.bodySmall.copyWith(color: colors.text3),
-              ),
-            ),
-          ),
-        )
-      else
-        SliverPadding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          sliver: SliverList.builder(
-            itemCount: items.length,
-            itemBuilder: (context, index) {
-              final item = items[index];
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Dismissible(
-                  key: ValueKey(item.inboxId),
-                  direction: Directionality.of(context) == TextDirection.ltr
-                      ? DismissDirection.endToStart
-                      : DismissDirection.startToEnd,
-                  onDismissed: (_) => widget.onMarkRead(item),
-                  background: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: colors.accentSoft,
-                      borderRadius: BorderRadius.circular(NgRadii.lg),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.only(right: 18),
-                      child: Align(
-                        alignment: Alignment.centerRight,
-                        child: Icon(Icons.done, color: colors.accentText),
-                      ),
-                    ),
-                  ),
-                  child: Semantics(
-                    onDismiss: () => widget.onMarkRead(item),
-                    child: Material(
-                      color: colors.surface,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(NgRadii.lg),
-                        side: BorderSide(color: colors.strokeStrong),
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: _messageRow(context, item),
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-    ];
-  }
-
-  Widget _profileCounts(
-    NgColors colors,
-    Map<String, int> counts,
-    int unreadCount,
-  ) {
-    final filter = _profileFilter;
-    final allSelected = filter == null || !counts.containsKey(filter);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-      child: Material(
-        color: colors.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
-          side: BorderSide(color: colors.strokeStrong),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.all(8),
-          child: Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              _filterButton(
-                colors,
-                label: ngL.ng_all,
-                count: unreadCount,
-                selected: allSelected,
-                onTap: () => setState(() => _profileFilter = null),
-              ),
-              for (final entry in counts.entries)
-                _filterButton(
-                  colors,
-                  label: _profileLabel(entry.key),
-                  count: entry.value,
-                  selected: filter == entry.key,
-                  onTap: () => setState(() {
-                    _profileFilter = filter == entry.key ? null : entry.key;
-                  }),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _filterButton(
-    NgColors colors, {
-    required String label,
-    required int count,
-    required bool selected,
-    required VoidCallback onTap,
-  }) {
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: '$label, $count unread',
-      onTap: onTap,
-      child: ExcludeSemantics(
-        child: Material(
-          color: selected ? colors.accentSoft : colors.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
-            side: BorderSide(
-              color: selected ? colors.accent : colors.strokeStrong,
-            ),
-          ),
-          child: InkWell(
-            onTap: onTap,
-            borderRadius: BorderRadius.circular(10),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
-              child: Text.rich(
-                TextSpan(
-                  text: label,
-                  style: NgType.label.copyWith(
-                    color: selected ? colors.accentText : colors.text,
-                  ),
-                  children: [
-                    TextSpan(
-                      text: '  $count',
-                      style: TextStyle(
-                        color: count > 0 ? colors.accentText : colors.text3,
-                      ),
-                    ),
-                  ],
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  String _profileLabel(String? profile) =>
-      humanizeAgentProfile(profile ?? 'default');
-
-  Widget _errorBanner(BuildContext context) {
-    final c = NgColors.of(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-      child: Material(
-        color: c.dangerSoft,
-        borderRadius: BorderRadius.circular(NgRadii.md),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+    final counts = <String, int>{};
+    for (final item in items) {
+      counts.update(item.profile ?? 'default', (n) => n + 1, ifAbsent: () => 1);
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (widget.profiles.isEmpty) return const SizedBox.shrink();
+        final width =
+            (constraints.maxWidth - 24) /
+            (widget.profiles.length > 6 ? 6 : widget.profiles.length);
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
           child: Row(
             children: [
-              Expanded(
-                child: Text(
-                  ngL.failed_to_load_messages,
-                  style: NgType.caption.copyWith(color: c.danger),
+              for (final profile in widget.profiles)
+                SizedBox(
+                  width: width.clamp(51.0, 112.0),
+                  child: Semantics(
+                    button: true,
+                    excludeSemantics: true,
+                    selected: profile == widget.filter,
+                    label:
+                        '${humanizeAgentProfile(profile)}, ${counts[profile] ?? 0} unread',
+                    onTap: () => widget.onFilter(
+                      profile == widget.filter ? null : profile,
+                    ),
+                    customSemanticsActions: {
+                      const CustomSemanticsAction(label: 'New chat'): () =>
+                          widget.onNewChat(profile),
+                    },
+                    child: InkWell(
+                      excludeFromSemantics: true,
+                      onTap: () => widget.onFilter(
+                        profile == widget.filter ? null : profile,
+                      ),
+                      onDoubleTap: () => widget.onNewChat(profile),
+                      borderRadius: BorderRadius.circular(12),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: Column(
+                          children: [
+                            Badge(
+                              isLabelVisible: counts.containsKey(profile),
+                              label: Text('${counts[profile] ?? 0}'),
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: profile == widget.filter
+                                      ? colors.accentSoft
+                                      : null,
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(3),
+                                  child: widget.avatarBuilder(context, profile),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              humanizeAgentProfile(profile),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: NgType.caption.copyWith(
+                                color: colors.text,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
-              ),
-              TextButton(onPressed: widget.onRefresh, child: Text(ngL.refresh)),
             ],
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
-  Widget _messageRow(BuildContext context, AgentInboxItem item) {
+  Widget _toolbar(BuildContext context, bool hasUnread) {
     final colors = NgColors.of(context);
-    final time = DateFormat('MMM d · h:mm a').format(item.timestamp.toLocal());
-    final agent = _profileLabel(item.profile);
-    final avatar =
-        widget.avatarBuilder?.call(context, item.profile) ??
-        _ProfileAvatar(profile: item.profile);
-    final cron = item.kind == AgentInboxMessageKind.cron;
-    final preview = md.Document(extensionSet: md.ExtensionSet.gitHubFlavored)
-        .parseLines(item.preview.split('\n'))
-        .map((node) => node.textContent)
-        .join(' ')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-    return InkWell(
-      onTap: () => widget.onTap(item),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            avatar,
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: FittedBox(
+              alignment: AlignmentDirectional.centerStart,
+              fit: BoxFit.scaleDown,
+              child: Text(
+                'Today’s Digest',
+                style: NgType.title.copyWith(color: colors.text),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            flex: 2,
+            child: FittedBox(
+              alignment: AlignmentDirectional.centerEnd,
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          cron ? '$agent · Scheduled' : agent,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: NgType.label.copyWith(
-                            color: colors.accentText,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        time,
-                        maxLines: 1,
-                        style: NgType.caption.copyWith(color: colors.text3),
-                      ),
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(value: false, label: Text('Individual')),
+                      ButtonSegment(value: true, label: Text('Group')),
                     ],
+                    selected: {_grouped},
+                    showSelectedIcon: false,
+                    style: ButtonStyle(
+                      textStyle: const WidgetStatePropertyAll(NgType.bodySmall),
+                      padding: const WidgetStatePropertyAll(
+                        EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      backgroundColor: WidgetStateProperty.resolveWith(
+                        (states) => states.contains(WidgetState.selected)
+                            ? colors.accentSoft
+                            : colors.surface,
+                      ),
+                      foregroundColor: WidgetStateProperty.resolveWith(
+                        (states) => states.contains(WidgetState.selected)
+                            ? colors.accentText
+                            : colors.text2,
+                      ),
+                      side: WidgetStatePropertyAll(
+                        BorderSide(color: colors.stroke),
+                      ),
+                    ),
+                    onSelectionChanged: (selection) => setState(() {
+                      final grouped = selection.single;
+                      if (_grouped != grouped) _expandedUpdate = null;
+                      _grouped = grouped;
+                    }),
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    item.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: NgType.caption.copyWith(color: colors.text3),
-                  ),
-                  Text(
-                    preview,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: NgType.bodySmall.copyWith(color: colors.text),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: hasUnread ? widget.onMarkAllRead : null,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF176F30),
+                      foregroundColor: Colors.white,
+                      textStyle: NgType.bodySmall,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    child: const Text('Mark all as read'),
                   ),
                 ],
               ),
             ),
-            if (item.isUnread) ...[
-              const SizedBox(width: 10),
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: colors.accentText,
-                  ),
-                  child: const SizedBox(width: 8, height: 8),
-                ),
-              ),
-            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _group(
+    BuildContext context,
+    String profile,
+    List<AgentInboxItem> items,
+  ) {
+    return _DigestCard(
+      child: Column(
+        children: [
+          ListTile(
+            onTap: widget.opening ? null : () => widget.onOpenCard(items),
+            title: Text(humanizeAgentProfile(profile)),
+            trailing: const Icon(Icons.chevron_right),
+          ),
+          for (final item in items) ...[
+            const Divider(height: 1),
+            _message(context, item),
           ],
+        ],
+      ),
+    );
+  }
+
+  Widget _message(
+    BuildContext context,
+    AgentInboxItem item, {
+    bool showProfile = false,
+  }) {
+    final colors = NgColors.of(context);
+    final profile = item.profile ?? 'default';
+    final timestamp = _digestTime(item.timestamp);
+    final id = item.inboxId;
+    final expanded = _expandedUpdate == id;
+    final body = item.body ?? item.preview;
+    return Column(
+      key: ValueKey(id),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        InkWell(
+          onTap: widget.opening ? null : () => widget.onOpenCard([item]),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+            child: Row(
+              children: [
+                if (showProfile) ...[
+                  SizedBox.square(
+                    dimension: 30,
+                    child: FittedBox(
+                      child: widget.avatarBuilder(context, profile),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          if (showProfile) ...[
+                            Flexible(
+                              child: Text(
+                                humanizeAgentProfile(profile),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: NgType.caption.copyWith(
+                                  color: colors.text2,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                          ],
+                          Flexible(
+                            child: Text(
+                              timestamp,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: NgType.caption.copyWith(
+                                color: colors.textMuted,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      Text(
+                        item.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: NgType.body.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: colors.text,
+                        ),
+                      ),
+                      if (!expanded) _DigestPreview(text: item.preview),
+                    ],
+                  ),
+                ),
+                if (body.trim().isNotEmpty)
+                  IconButton(
+                    tooltip: expanded ? 'Collapse update' : 'Expand update',
+                    onPressed: () => setState(() {
+                      _expandedUpdate = expanded ? null : id;
+                    }),
+                    icon: Icon(
+                      expanded ? Icons.expand_less : Icons.expand_more,
+                      size: 20,
+                    ),
+                  ),
+                IconButton(
+                  tooltip: 'Mark as read',
+                  onPressed: () => widget.onMarkRead(item),
+                  icon: const Icon(Icons.done, size: 16),
+                ),
+              ],
+            ),
+          ),
         ),
+        if (expanded) ...[
+          Divider(height: 1, color: colors.strokeStrong),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+            child: _DigestMarkdown(text: body),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+typedef DigestDestination = ({
+  String? id,
+  String title,
+  List<AgentInboxItem> items,
+});
+
+Future<DigestDestination?> showDigestChatPicker(
+  BuildContext context,
+  List<DigestDestination> destinations,
+) => showModalBottomSheet<DigestDestination>(
+  context: context,
+  isScrollControlled: true,
+  showDragHandle: true,
+  useSafeArea: true,
+  builder: (context) => SafeArea(
+    top: false,
+    child: FractionallySizedBox(
+      heightFactor: .8,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(18, 0, 18, 12),
+            child: Text('Choose a chat', style: NgType.heading),
+          ),
+          Expanded(
+            child: ListView.builder(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              itemCount: destinations.length,
+              itemBuilder: (context, index) {
+                final destination = destinations[index];
+                final latest = destination.items.first;
+                return _DigestCard(
+                  child: ExpansionTile(
+                    title: Text(destination.title),
+                    leading: IconButton(
+                      tooltip: destination.id == null
+                          ? 'New chat'
+                          : 'Open chat',
+                      onPressed: () => Navigator.pop(context, destination),
+                      icon: const Icon(Icons.arrow_forward),
+                    ),
+                    subtitle: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(_digestTime(latest.timestamp)),
+                        _DigestPreview(text: latest.preview),
+                      ],
+                    ),
+                    childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                    expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _DigestMarkdown(text: latest.body ?? latest.preview),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    ),
+  ),
+);
+
+class DigestTriage extends StatelessWidget {
+  const DigestTriage({
+    super.key,
+    required this.requests,
+    required this.onReview,
+    required this.onApprove,
+  });
+
+  final List<NgInputRequest> requests;
+  final ValueChanged<NgInputRequest> onReview;
+  final void Function(NgInputRequest, String) onApprove;
+
+  @override
+  Widget build(BuildContext context) {
+    if (requests.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Actionables', style: NgType.heading),
+          const SizedBox(height: 8),
+          for (final request in requests)
+            _DigestCard(
+              child: Column(
+                children: [
+                  ListTile(
+                    leading: const Icon(Icons.pending_actions_outlined),
+                    title: Text(request.title),
+                    subtitle: Text(
+                      request.questions.firstOrNull?.question ??
+                          (request.body.isEmpty
+                              ? request.command ?? ''
+                              : request.body),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => onReview(request),
+                  ),
+                  if (request.kind == NgRequestKind.approval)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          if (request.choices.contains('deny'))
+                            TextButton(
+                              onPressed: () => onApprove(request, 'deny'),
+                              child: const Text('Deny'),
+                            ),
+                          if (request.choices.contains('once'))
+                            TextButton(
+                              onPressed: () => onApprove(request, 'once'),
+                              child: const Text('Approve once'),
+                            ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+        ],
       ),
     );
   }
 }
 
-/// A script-only result with no verified destination conversation.
-class AgentScheduledResult extends StatelessWidget {
-  const AgentScheduledResult({super.key, required this.item});
+class DigestComposer extends StatefulWidget {
+  const DigestComposer({
+    super.key,
+    required this.controller,
+    required this.onSend,
+    required this.enabled,
+    required this.sending,
+  });
 
-  final AgentInboxItem item;
+  final TextEditingController controller;
+  final VoidCallback onSend;
+  final bool enabled;
+  final bool sending;
+
+  @override
+  State<DigestComposer> createState() => _DigestComposerState();
+}
+
+class _DigestComposerState extends State<DigestComposer> {
+  final _focus = FocusNode();
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final colors = NgColors.of(context);
-    final profile = item.profile;
-    return Scaffold(
-      appBar: AppBar(title: Text(item.title)),
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(20),
+    final canSend = widget.enabled && !widget.sending;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+      child: NgComposerFrame(
+        layout: NgComposerLayout.compact,
+        focusNode: _focus,
+        padding: const EdgeInsetsDirectional.only(start: 14, end: 4),
+        child: Row(
           children: [
-            Text(
-              '${humanizeAgentProfile(profile ?? 'default')}'
-              ' · ${DateFormat.MMMd().add_jm().format(item.timestamp.toLocal())}',
-              style: NgType.caption.copyWith(color: colors.text2),
-            ),
-            const SizedBox(height: 12),
-            if (item.previewOnly)
-              Text(
-                'Run preview',
-                style: NgType.caption.copyWith(color: colors.text2),
+            Expanded(
+              child: TextField(
+                controller: widget.controller,
+                focusNode: _focus,
+                maxLines: 3,
+                minLines: 1,
+                textInputAction: TextInputAction.send,
+                textCapitalization: TextCapitalization.sentences,
+                onSubmitted: canSend ? (_) => widget.onSend() : null,
+                style: NgType.body.copyWith(color: colors.text),
+                decoration: const InputDecoration(
+                  hintText: 'Ask Hermes…',
+                  hintMaxLines: 1,
+                  filled: false,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  contentPadding: EdgeInsets.symmetric(vertical: 11),
+                  isDense: true,
+                ),
               ),
-            SelectionArea(
-              child: MarkdownBody(
-                data: item.body ?? item.preview,
-                fitContent: false,
-                sizedImageBuilder: (image) => Text(image.alt ?? ''),
-                styleSheet: MarkdownStyleSheet.fromTheme(
-                  Theme.of(context),
-                ).copyWith(p: NgType.body.copyWith(color: colors.text)),
+            ),
+            ValueListenableBuilder(
+              valueListenable: widget.controller,
+              builder: (context, value, _) => IconButton.filled(
+                tooltip: 'Send to Hermes',
+                style: ngComposerSendStyle(colors),
+                onPressed: canSend && value.text.trim().isNotEmpty
+                    ? widget.onSend
+                    : null,
+                icon: widget.sending
+                    ? SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: colors.text3,
+                        ),
+                      )
+                    : const Icon(Icons.arrow_upward_rounded),
               ),
             ),
           ],
@@ -418,24 +640,80 @@ class AgentScheduledResult extends StatelessWidget {
   }
 }
 
-class _ProfileAvatar extends StatelessWidget {
-  const _ProfileAvatar({required this.profile});
+String _digestTime(DateTime date) =>
+    DateFormat.MMMd().add_jm().format(date.toLocal());
 
-  final String? profile;
+class _DigestPreview extends StatelessWidget {
+  const _DigestPreview({required this.text});
+
+  final String text;
 
   @override
   Widget build(BuildContext context) {
-    final c = NgColors.of(context);
-    final label = profile?.trim();
-    return CircleAvatar(
-      radius: 22,
-      backgroundColor: c.accentSoft,
-      child: label == null || label.isEmpty
-          ? Icon(Icons.person_outline, color: c.accentText, size: 20)
-          : Text(
-              label.characters.first.toUpperCase(),
-              style: NgType.label.copyWith(color: c.accentText),
-            ),
+    final nodes = md.Document(
+      extensionSet: md.ExtensionSet.gitHubFlavored,
+      encodeHtml: false,
+    ).parse(text);
+    final preview = nodes
+        .map(_plainText)
+        .join(' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (preview.isEmpty) return const SizedBox.shrink();
+    return Text(
+      preview,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: NgType.bodySmall.copyWith(color: NgColors.of(context).text2),
+    );
+  }
+
+  static String _plainText(md.Node node) {
+    if (node is! md.Element) return node.textContent;
+    if (node.tag == 'pre') return '';
+    final text = node.children?.map(_plainText).join() ?? '';
+    return switch (node.tag) {
+      'br' || 'p' || 'li' || 'tr' || 'td' || 'th' => '$text ',
+      'img' => node.attributes['alt'] ?? '',
+      _ => text,
+    };
+  }
+}
+
+class _DigestMarkdown extends StatelessWidget {
+  const _DigestMarkdown({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => A2uiReport(
+    text: text,
+    style: NgType.bodySmall.copyWith(
+      fontFamily: 'Roboto',
+      color: NgColors.of(context).text,
+    ),
+  );
+}
+
+class _DigestCard extends StatelessWidget {
+  const _DigestCard({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = NgColors.of(context);
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      color: colors.surface,
+      elevation: 0,
+      surfaceTintColor: Colors.transparent,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(NgRadii.lg),
+        side: BorderSide(color: colors.stroke),
+      ),
+      child: child,
     );
   }
 }

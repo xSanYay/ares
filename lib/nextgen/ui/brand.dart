@@ -248,79 +248,75 @@ class NgBrandLanding extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = NgColors.of(context);
-    final big = docked;
     return ColoredBox(
       color: c.background,
       child: NgGlow(
         child: SafeArea(
-          child: Stack(
+          child: Column(
             children: [
-              Center(
-                child: SingleChildScrollView(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: 24,
-                    vertical: big ? 40 : 28,
+              if (!docked)
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Padding(
+                    padding: const EdgeInsetsDirectional.only(start: 8),
+                    child: IconButton(
+                      key: const ValueKey('ng-sidebar-button'),
+                      tooltip: ngL.ng_chats,
+                      color: c.text2,
+                      icon: const Icon(Icons.view_sidebar_outlined),
+                      onPressed: onOpenChats,
+                    ),
                   ),
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(maxWidth: big ? 360 : 380),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: NgBrandMark(
-                            logoSize: big ? 240 : 200,
-                            wordSize: big ? 80 : 56,
-                            gap: big ? 30 : 24,
-                          ),
-                        ),
-                        SizedBox(height: big ? 44 : 34),
-                        NgPrimaryButton(
-                          key: const ValueKey('ng-brand-new-chat'),
-                          label: ngL.ng_new_chat,
-                          icon: Icons.edit_square,
-                          onPressed: onNewChat,
-                        ),
-                        if (docked) ...[
-                          const SizedBox(height: 14),
-                          Text(
-                            ngL.ng_brand_sidebar_hint,
-                            textAlign: TextAlign.center,
-                            style: NgType.bodySmall.copyWith(
-                              color: c.textMuted,
+                ),
+              Expanded(
+                child: Center(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsetsDirectional.fromSTEB(
+                      20,
+                      16,
+                      20,
+                      40,
+                    ),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 420),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Center(
+                            child: NgBrandMark(
+                              logoSize: docked ? 80 : 64,
+                              wordSize: docked ? 32 : 27,
+                              gap: 12,
                             ),
                           ),
-                        ] else ...[
-                          const SizedBox(height: 10),
-                          NgSecondaryButton(
-                            key: const ValueKey('ng-brand-open-chat'),
-                            label: ngL.ng_brand_open_chat,
-                            icon: Icons.view_sidebar_outlined,
-                            onPressed: onOpenChats,
+                          const SizedBox(height: 30),
+                          NgPrimaryButton(
+                            key: const ValueKey('ng-brand-new-chat'),
+                            label: ngL.ng_new_chat,
+                            icon: Icons.edit_square,
+                            onPressed: onNewChat,
                           ),
-                          _Recent(
-                            sessions: sessions,
-                            count: recentCount,
-                            onOpen: onOpen,
-                          ),
+                          if (!docked) ...[
+                            const SizedBox(height: 8),
+                            NgSecondaryButton(
+                              key: const ValueKey('ng-brand-open-chat'),
+                              label: ngL.ng_brand_open_chat,
+                              icon: Icons.view_sidebar_outlined,
+                              onPressed: onOpenChats,
+                            ),
+                            _Recent(
+                              sessions: sessions,
+                              count: recentCount,
+                              onOpen: onOpen,
+                            ),
+                          ],
                         ],
-                      ],
+                      ),
                     ),
                   ),
                 ),
               ),
-              if (!docked)
-                PositionedDirectional(
-                  top: 4,
-                  start: 4,
-                  child: IconButton(
-                    key: const ValueKey('ng-sidebar-button'),
-                    tooltip: ngL.ng_chats,
-                    color: c.text2,
-                    icon: const Icon(Icons.view_sidebar_outlined),
-                    onPressed: onOpenChats,
-                  ),
-                ),
             ],
           ),
         ),
@@ -355,8 +351,16 @@ class _Recent extends StatelessWidget {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const SizedBox(height: 10),
-            NgSectionLabel(ngL.ng_brand_recent),
+            Padding(
+              padding: const EdgeInsetsDirectional.fromSTEB(4, 24, 4, 8),
+              child: Semantics(
+                header: true,
+                child: Text(
+                  ngL.ng_brand_recent,
+                  style: NgType.heading.copyWith(color: c.text),
+                ),
+              ),
+            ),
             NgCard(
               padding: EdgeInsets.zero,
               child: Column(
@@ -367,11 +371,9 @@ class _Recent extends StatelessWidget {
                     InkWell(
                       key: ValueKey('ng-brand-recent-${s.id}'),
                       onTap: () => onOpen(s),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 13,
-                        ),
+                      child: Container(
+                        constraints: const BoxConstraints(minHeight: 48),
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
                         child: Row(
                           children: [
                             Icon(
@@ -381,6 +383,7 @@ class _Recent extends StatelessWidget {
                             ),
                             const SizedBox(width: 12),
                             Expanded(
+                              flex: 4,
                               child: Text(
                                 ngSessionTitle(s),
                                 maxLines: 1,
@@ -389,9 +392,14 @@ class _Recent extends StatelessWidget {
                               ),
                             ),
                             const SizedBox(width: 10),
-                            Text(
-                              ngAgo(ngSessionTime(s)),
-                              style: NgType.caption.copyWith(color: c.text3),
+                            Expanded(
+                              child: Text(
+                                ngAgo(ngSessionTime(s)),
+                                textAlign: TextAlign.end,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: NgType.caption.copyWith(color: c.text3),
+                              ),
                             ),
                           ],
                         ),

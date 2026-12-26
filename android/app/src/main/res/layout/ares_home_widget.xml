@@ -1,0 +1,26 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="10dp"
+    android:background="@drawable/ares_widget_surface">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="40dp"
+        android:gravity="center_vertical" android:paddingStart="6dp" android:orientation="horizontal">
+        <TextView android:id="@+id/widget_title" android:layout_width="0dp" android:layout_height="wrap_content"
+            android:layout_weight="1" android:text="@string/ares_widget_title" android:textSize="21sp"
+            android:fontFamily="sans-serif-medium" />
+        <ImageButton android:id="@+id/widget_refresh" android:layout_width="44dp" android:layout_height="40dp"
+            android:background="@android:color/transparent" android:src="@drawable/ares_widget_refresh"
+            android:padding="10dp" android:contentDescription="@string/ares_widget_refresh" />
+    </LinearLayout>
+    <TextView android:id="@+id/widget_status" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:padding="6dp" android:singleLine="true" android:ellipsize="end" android:textSize="13sp" />
+    <LinearLayout android:id="@+id/widget_updates" android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_weight="1" android:orientation="vertical" />
+    <TextView android:id="@+id/widget_new_chat" android:layout_width="match_parent" android:layout_height="40dp"
+        android:layout_marginTop="4dp" android:background="@drawable/ares_widget_button"
+        android:gravity="center" android:paddingStart="8dp" android:paddingEnd="8dp"
+        android:singleLine="true" android:ellipsize="end" android:text="@string/ares_widget_new_chat"
+        android:textSize="15sp" android:fontFamily="sans-serif-medium" />
+</LinearLayout>

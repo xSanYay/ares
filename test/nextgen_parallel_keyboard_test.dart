@@ -1,9 +1,10 @@
 // The NextGen composer stays above the on-screen keyboard in the Parallel
 // workspace (NgParallelWorkspacePage, reached from More on a phone), in
-// portrait and on a landscape phone: field, Attach, Dictate and Send sit
+// portrait and on a landscape phone: field, Attach, microphone and Send sit
 // above the keyboard top and are hit-testable, nothing overflows, and a long
 // draft scrolls inside the editor. With little room the workspace chrome
 // folds while typing and comes back when the keyboard closes.
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -82,7 +83,9 @@ void _expectAboveKeyboard(WidgetTester tester, _Case c) {
   expect(field.hitTestable(), findsOneWidget, reason: '$where field hit');
   for (final MapEntry(:key, :value) in {
     'attach': find.byTooltip('Attach'),
-    'mic': find.byTooltip('Dictate'),
+    'mic': defaultTargetPlatform == TargetPlatform.android
+        ? find.byKey(const ValueKey('ng-audio-record'))
+        : find.byTooltip('Dictate'),
     'send': find.byTooltip('Send'),
   }.entries) {
     expect(value, findsWidgets, reason: '$where $key missing');

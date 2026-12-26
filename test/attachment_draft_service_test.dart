@@ -262,12 +262,12 @@ void main() {
       );
     }
 
-    test('JPEG is decoded, metadata-cleared, and re-encoded as JPEG', () async {
-      final sourceImage = image_lib.Image(width: 2, height: 2)
+    test('JPEG orientation is baked before stripping metadata', () async {
+      final sourceImage = image_lib.Image(width: 2, height: 3)
         ..setPixelRgba(0, 0, 255, 0, 0, 255);
-      sourceImage.exif.imageIfd[0x010e] = image_lib.IfdValueAscii(
-        'synthetic GPS marker',
-      );
+      sourceImage.exif.imageIfd
+        ..orientation = 6
+        ..[0x010e] = image_lib.IfdValueAscii('synthetic GPS marker');
       final sourceBytes = image_lib.encodeJpg(sourceImage);
       expect(utf8.decode(sourceBytes, allowMalformed: true), contains('Exif'));
 
@@ -278,6 +278,7 @@ void main() {
       expect(draft.mediaType, 'image/jpeg');
       expect(draft.name, 'photo.jpg');
       expect(draft.sourceImageFormat, AttachmentImageFormat.jpeg);
+      expect((decoded.width, decoded.height), (3, 2));
       expect(decoded.exif.isEmpty, isTrue);
       expect(decoded.iccProfile, isNull);
       expect(decoded.textData, anyOf(isNull, isEmpty));

@@ -290,9 +290,57 @@ class NgCommandItem extends NgItem {
   NgCommandItem(super.key, this.command, {required this.time});
 }
 
+class NgA2uiCard {
+  const NgA2uiCard(
+    this.rowId,
+    this.card,
+    this.messages, [
+    this.parts = const [],
+  ]);
+  final List<Object> parts;
+
+  final int rowId;
+  final Map<String, dynamic> card;
+  final List<dynamic> messages;
+
+  static NgA2uiCard? fromWire(Object? wire) {
+    if (wire case {
+      'format': 'ares-surfaces.v1',
+      'row_id': final int id,
+      'parts': final List raw,
+    } when id > 0) {
+      final parts = <Object>[];
+      for (final part in raw) {
+        if (part is String) {
+          parts.add(part);
+        } else {
+          if (part is! Map || part['format'] != 'ares-form.v1') return null;
+          final child = fromWire(part);
+          if (child == null || child.rowId != id) return null;
+          parts.add(child);
+        }
+      }
+      if (!parts.any((entry) => entry is NgA2uiCard)) return null;
+      return NgA2uiCard(id, const {}, const [], parts);
+    }
+    if (wire case {
+      'format': 'ares-form.v1',
+      'row_id': final int rowId,
+      'card': final Map<String, dynamic> card,
+      'messages': final List<dynamic> messages,
+    } when rowId > 0) {
+      return NgA2uiCard(rowId, card, messages);
+    }
+    return null;
+  }
+}
+
 class NgAssistantItem extends NgItem {
-  String text = '';
-  String reasoning = '';
+  String _text = '';
+  StringBuffer? _textChunks;
+  final a2uiCards = <NgA2uiCard>[];
+  String _reasoning = '';
+  StringBuffer? _reasoningChunks;
   final List<NgTool> tools = [];
   bool open;
   DateTime? time;
@@ -301,7 +349,41 @@ class NgAssistantItem extends NgItem {
 
   NgAssistantItem(super.key, {this.open = true, this.time});
 
-  bool get isEmpty => text.isEmpty && reasoning.isEmpty && tools.isEmpty;
+  String get text {
+    if (_textChunks case final chunks?) text = '$_text$chunks';
+    return _text;
+  }
+
+  set text(String value) {
+    _text = value;
+    _textChunks = null;
+  }
+
+  String get reasoning {
+    if (_reasoningChunks case final chunks?) reasoning = '$_reasoning$chunks';
+    return _reasoning;
+  }
+
+  set reasoning(String value) {
+    _reasoning = value;
+    _reasoningChunks = null;
+  }
+
+  // Join the pending chunks when a reader needs the reply. Several deltas
+  // can arrive before one frame, and each should only append its own text.
+  void _appendText(String chunk) =>
+      (_textChunks ??= StringBuffer()).write(chunk);
+
+  void _appendReasoning(String chunk) =>
+      (_reasoningChunks ??= StringBuffer()).write(chunk);
+
+  bool get isEmpty =>
+      _text.isEmpty &&
+      (_textChunks?.isEmpty ?? true) &&
+      _reasoning.isEmpty &&
+      (_reasoningChunks?.isEmpty ?? true) &&
+      tools.isEmpty &&
+      a2uiCards.isEmpty;
 }
 
 class NgNoticeItem extends NgItem {
@@ -323,6 +405,8 @@ class NgSystemItem extends NgItem {
   final String? summary;
   final bool hasIssues;
   final bool previewOnly;
+  final bool mirroredDelivery;
+  final NgA2uiCard? a2uiCard;
   bool expanded = false;
   DateTime? time;
   NgSystemItem(
@@ -332,6 +416,8 @@ class NgSystemItem extends NgItem {
     this.summary,
     this.hasIssues = false,
     this.previewOnly = false,
+    this.mirroredDelivery = false,
+    this.a2uiCard,
   });
 
   /// One line for the collapsed card: the server's summary, else the first
@@ -361,11 +447,17 @@ NgSystemItem? ngSystemItemFor(String key, Map<String, dynamic> row) {
   if (report != null) {
     final delivery = ngCronDeliveryFor(report);
     if (delivery != null) {
+      final projectedBody = row['a2ui_text'];
+      final card = projectedBody is String
+          ? NgA2uiCard.fromWire(row['a2ui'])
+          : null;
       return NgSystemItem(
         key,
         kind: NgSystemKind.cron,
         summary: delivery.title,
-        body: delivery.body,
+        body: card != null ? projectedBody as String : delivery.body,
+        mirroredDelivery: true,
+        a2uiCard: card,
       );
     }
     // LCM context summaries get their own collapsed "Summary" card.
@@ -407,7 +499,8 @@ class NgQueued {
 
   /// What to show instead of [text] (a command's send/skill directive).
   final String? display;
-  NgQueued(this.key, this.text, {this.display});
+  final String? submissionId;
+  NgQueued(this.key, this.text, {this.display, this.submissionId});
 }
 
 /// What running a typed command came to (see [NgChatController.runCommand]).
@@ -726,6 +819,7 @@ class NgChatController extends ChangeNotifier {
     this.gateway, {
     String? sessionId,
     this.title = '',
+    this.startedFreshFromDigest = false,
     String? workingDirectory,
     this.onCreated,
     this.onTurnFinished,
@@ -761,6 +855,7 @@ class NgChatController extends ChangeNotifier {
 
   final NextGenGateway gateway;
   final String draftKey;
+  final bool startedFreshFromDigest;
 
   /// One-shot composer prefill (used by validated `hermes://` deep links).
   /// Consumed exactly once by the chat view on mount; never re-applied.
@@ -876,15 +971,30 @@ class NgChatController extends ChangeNotifier {
     String id, {
     required int limit,
     int offset = 0,
-  }) async => ngDecodeHistory(
-    await gateway.api.getMessagesBytes(
-      id,
-      limit: limit,
-      offset: offset,
-      latest: true,
-    ),
-  );
+  }) async {
+    final requestedAt = DateTime.now().millisecondsSinceEpoch;
+    final rows = await ngDecodeHistory(
+      await gateway.api.getMessagesBytes(
+        id,
+        limit: limit,
+        offset: offset,
+        latest: true,
+      ),
+    );
+    if (!_disposed && offset == 0) {
+      unawaited(
+        gateway.offlineChats.writeHistory(id, rows, requestedAt: requestedAt),
+      );
+    }
+    return rows;
+  }
+
   String? historyError;
+  bool historyOffline = false;
+  bool showingSavedHistory = false;
+  bool get _canShowOffline =>
+      gateway.offlineChats.enabled &&
+      gateway.state.phase != NgConnectionPhase.sessionExpired;
   String? status;
   String? thinkingFrame;
   String? error;
@@ -1007,20 +1117,26 @@ class NgChatController extends ChangeNotifier {
 
   /// Coalesces high-frequency streaming deltas to one notification per frame.
   /// Terminal events (turn end, errors, requests) use [_changedNow] instead.
-  bool _framePending = false;
+  int? _changeFrame;
   void _changed() {
-    if (_disposed || _framePending) return;
-    _framePending = true;
-    SchedulerBinding.instance.scheduleFrameCallback((_) {
-      _framePending = false;
+    if (_disposed || _changeFrame != null) return;
+    _changeFrame = SchedulerBinding.instance.scheduleFrameCallback((_) {
+      _changeFrame = null;
       if (!_disposed) notifyListeners();
     });
+  }
+
+  void _cancelChangeFrame() {
+    final id = _changeFrame;
+    if (id == null) return;
+    SchedulerBinding.instance.cancelFrameCallbackWithId(id);
+    _changeFrame = null;
   }
 
   /// Immediate notification for terminal/lifecycle events.
   void _changedNow() {
     if (_disposed) return;
-    _framePending = false;
+    _cancelChangeFrame();
     notifyListeners();
   }
 
@@ -1033,27 +1149,55 @@ class NgChatController extends ChangeNotifier {
       unawaited(_ensureInfo());
       return;
     }
+    if (loadingHistory) return;
     loadingHistory = true;
     historyError = null;
     _changed();
     try {
+      if (_canShowOffline && items.isEmpty) {
+        unawaited(
+          gateway.offlineChats.readHistory(id).then((saved) {
+            if (_disposed ||
+                storedId != id ||
+                !items.isEmpty ||
+                (!loadingHistory && !historyOffline) ||
+                saved == null ||
+                saved.isEmpty) {
+              return;
+            }
+            _setRows(saved, saved.length + 1);
+            showingSavedHistory = true;
+            _changedNow();
+          }),
+        );
+      }
       final messages = await _fetchRows(id, limit: ngHistoryPage);
-      if (_disposed) return;
+      if (_disposed || storedId != id) return;
+      historyOffline = false;
+      showingSavedHistory = false;
       _setRows(messages, ngHistoryPage);
-      // A page of hidden or tool-only rows shows nothing: reach back a few
-      // pages for something to show rather than an empty chat.
+      // A page of hidden or tool-only rows shows nothing: reach back a few pages.
       for (var i = 0; i < 4 && items.isEmpty && hasOlder && !_disposed; i++) {
         loadingHistory = false;
         await loadOlder();
         loadingHistory = true;
       }
     } catch (e) {
-      historyError = ngL.ng_couldn_t_load_this_chat(e);
+      if (!_disposed &&
+          _canShowOffline &&
+          (e is SocketException ||
+              e is TimeoutException ||
+              e is http.ClientException)) {
+        historyOffline = true;
+        hasOlder = false;
+      } else {
+        historyError = ngL.ng_couldn_t_load_this_chat(e);
+      }
     } finally {
       loadingHistory = false;
       _changed();
     }
-    await _attach();
+    if (!historyOffline || gateway.state.isConnected) await _attach();
   }
 
   Future<void> _ensureInfo() async {
@@ -1435,7 +1579,12 @@ class NgChatController extends ChangeNotifier {
     for (final m in messages) {
       final role = m['role']?.toString();
       final displayKind = m['display_kind']?.toString();
-      final text = _plain(m['display_content'] ?? m['content']);
+      final card = role == 'assistant' ? NgA2uiCard.fromWire(m['a2ui']) : null;
+      final text = _plain(
+        (card == null ? null : m['a2ui_text']) ??
+            m['display_content'] ??
+            m['content'],
+      );
       final metadata = m['display_metadata'];
       if (displayKind == 'hidden' ||
           (metadata is Map && metadata['model_only'] == true)) {
@@ -1514,6 +1663,7 @@ class NgChatController extends ChangeNotifier {
           items.add(r);
           return r;
         }();
+        if (card != null) reply.a2uiCards.add(card);
         final reasoning =
             (m['display_reasoning'] ?? m['reasoning'])?.toString() ?? '';
         if (reasoning.trim().isNotEmpty) {
@@ -1782,6 +1932,10 @@ class NgChatController extends ChangeNotifier {
   Future<void> _reattach() async {
     try {
       if (_disposed) return;
+      if (historyOffline && !loadingHistory) {
+        await open();
+        return;
+      }
       // The first connect is the chat opening, which reads everything anyway.
       if (!_attachedOnce) {
         await _attach();
@@ -1961,6 +2115,8 @@ class NgChatController extends ChangeNotifier {
       return;
     }
     final keepQueued = List.of(queued);
+    historyOffline = false;
+    showingSavedHistory = false;
     _setRows(rows, limit);
     queued
       ..clear()
@@ -2026,7 +2182,7 @@ class NgChatController extends ChangeNotifier {
       case 'message.delta':
         final chunk = s('text');
         if (chunk != null && chunk.isNotEmpty) {
-          _openReply().text += chunk;
+          _openReply()._appendText(chunk);
           running = true;
           thinkingFrame = null;
         }
@@ -2034,12 +2190,12 @@ class NgChatController extends ChangeNotifier {
         if (p['already_streamed'] != true) {
           final chunk = s('text');
           if (chunk != null && chunk.isNotEmpty) {
-            _openReply().text += '$chunk\n\n';
+            _openReply()._appendText('$chunk\n\n');
           }
         }
       case 'reasoning.delta' || 'reasoning.available':
         final chunk = s('text');
-        if (chunk != null) _openReply().reasoning += chunk;
+        if (chunk != null) _openReply()._appendReasoning(chunk);
       case 'thinking.delta':
         final frame = s('text')?.trim();
         if (frame != null && frame.isNotEmpty) thinkingFrame = frame;
@@ -2186,7 +2342,13 @@ class NgChatController extends ChangeNotifier {
         final live = running;
         final reply = _openReply();
         final text = s('text');
-        if (text != null &&
+        final card = NgA2uiCard.fromWire(p['a2ui']);
+        if (card != null && p['a2ui_text'] is String) {
+          if (!reply.a2uiCards.any((item) => item.rowId == card.rowId)) {
+            reply.a2uiCards.add(card);
+          }
+          reply.text = p['a2ui_text'] as String;
+        } else if (text != null &&
             (reply.text.isEmpty || _replyGap && text.trim().isNotEmpty)) {
           reply.text = text;
         }
@@ -2456,7 +2618,9 @@ class NgChatController extends ChangeNotifier {
       final next = _nextLocalDrain();
       if (next == null) return;
       queued.remove(next);
-      unawaited(send(next.text, display: next.display));
+      unawaited(
+        send(next.text, display: next.display, submissionId: next.submissionId),
+      );
     });
   }
 
@@ -2847,7 +3011,12 @@ class NgChatController extends ChangeNotifier {
   /// passes the gateway's [display] line: the bubble shows that, never the
   /// model-facing [text].
   Future<bool> sendVoiceTranscript(String transcript, String submissionId) {
-    if (running || !draftOwnerCurrent) return Future.value(false);
+    if (transcript.trim().isEmpty || !draftOwnerCurrent) {
+      return Future.value(false);
+    }
+    if (queued.any((item) => item.submissionId == submissionId)) {
+      return Future.value(true);
+    }
     if (items.whereType<NgUserItem>().any(
       (item) =>
           item.submissionId == submissionId &&
@@ -2862,6 +3031,10 @@ class NgChatController extends ChangeNotifier {
           item.failure != null &&
           item.submissionId == submissionId,
     );
+    if (running) {
+      enqueue(transcript, submissionId: submissionId);
+      return Future.value(true);
+    }
     return send(transcript, submissionId: submissionId);
   }
 
@@ -3026,6 +3199,14 @@ class NgChatController extends ChangeNotifier {
       // A canonical receipt names the execution its admission started.
       _adoptExecutionGeneration(result['execution_generation']);
       final status = result['status']?.toString();
+      if (hidden &&
+          promptParams.containsKey('a2ui_action') &&
+          (status == 'terminal' || status == 'unknown')) {
+        running = false;
+        turnStartedAt = null;
+        _changed();
+        return status == 'terminal' && result['outcome'] == 'completed';
+      }
       if (item != null && status == 'queued' && item.sentText == null) {
         item.text = trimmed;
       }
@@ -3112,10 +3293,10 @@ class NgChatController extends ChangeNotifier {
   ///
   /// Queueing is fresh intent, so a park from Stop or a failed turn is lifted.
   /// The entry still waits while a turn is running.
-  void enqueue(String text) {
+  void enqueue(String text, {String? submissionId}) {
     final trimmed = text.trim();
     if (trimmed.isEmpty || !draftOwnerCurrent) return;
-    queued.add(NgQueued(_key('q'), trimmed));
+    queued.add(NgQueued(_key('q'), trimmed, submissionId: submissionId));
     localQueuePaused = false;
     _changed();
     _scheduleLocalDrain();
@@ -3148,7 +3329,11 @@ class NgChatController extends ChangeNotifier {
     if (queued.isEmpty || !identical(queued.first, item)) return;
     queued.removeAt(0);
     if (queued.isEmpty) localQueuePaused = false;
-    await send(item.text, display: item.display);
+    await send(
+      item.text,
+      display: item.display,
+      submissionId: item.submissionId,
+    );
   }
 
   /// Stops the running turn. On the canonical session authority the stop
@@ -4110,34 +4295,21 @@ class NgChatController extends ChangeNotifier {
 
   /// Switches this chat's thinking level.
   Future<void> setReasoning(String effort) async {
-    final previous = reasoningEffort;
-    final previousWire = reasoningEffortWire;
-    reasoningEffort = effort;
-    reasoningEffortWire = '';
-    _changed();
     if (runtimeId == null && storedId == null) {
       _pickedEffort = effort;
-      return;
-    }
-    if (runtimeId == null) await _attach();
-    if (runtimeId == null) {
-      reasoningEffort = previous;
-      reasoningEffortWire = previousWire;
-      _changed();
-      throw StateError(ngL.ng_model_switch_not_connected);
-    }
-    try {
+    } else {
+      if (runtimeId == null) await _attach();
+      final id = runtimeId;
+      if (id == null) throw StateError(ngL.ng_model_switch_not_connected);
       await gateway.call('config.set', {
-        'session_id': runtimeId,
+        'session_id': id,
         'key': 'reasoning',
         'value': effort,
       });
-    } catch (_) {
-      reasoningEffort = previous;
-      reasoningEffortWire = previousWire;
-      _changed();
-      rethrow;
     }
+    reasoningEffort = effort;
+    reasoningEffortWire = '';
+    _changed();
   }
 
   /// Renames the chat.
@@ -4155,6 +4327,7 @@ class NgChatController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _cancelChangeFrame();
     SystemSleepGate.instance.removeListener(_onSleepGate);
     SystemSleepGate.instance.releaseReconcile(this);
     for (final sub in _subs) {

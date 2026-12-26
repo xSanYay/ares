@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/services/connection_manager.dart';
 import '../../core/services/dashboard_api_client.dart';
+import '../../core/services/offline_chat_store.dart';
 import '../../core/services/desktop_gateway_client.dart';
 import '../../core/services/hermes_sign_in.dart';
 import '../../core/services/remote_files_client.dart';
@@ -71,12 +72,16 @@ class NgServerRequest {
 }
 
 class NextGenGateway extends ChangeNotifier {
-  NextGenGateway(this.connection, {DashboardClient? dashboard})
-    : url = GatewayUrl.parse(
-        connection.singleLoginUrl ??
-            DesktopGatewayClient.normalizedGatewayBaseUrl(connection),
-      ),
-      dashboard = dashboard ?? DashboardClient.fromConnection(connection) {
+  NextGenGateway(
+    this.connection, {
+    DashboardClient? dashboard,
+    OfflineChatStore? offlineChats,
+  }) : url = GatewayUrl.parse(
+         connection.singleLoginUrl ??
+             DesktopGatewayClient.normalizedGatewayBaseUrl(connection),
+       ),
+       offlineChats = offlineChats ?? OfflineChatStore(connection),
+       dashboard = dashboard ?? DashboardClient.fromConnection(connection) {
     // NextGen reads chats from the dashboard for every connection, so stored
     // ids always match the ones its `/api/ws` socket resumes.
     api = DashboardApiClient.withDashboard(this.dashboard, profile: profile);
@@ -171,6 +176,7 @@ class NextGenGateway extends ChangeNotifier {
   final SavedConnection connection;
   final GatewayUrl url;
   final DashboardClient dashboard;
+  final OfflineChatStore offlineChats;
 
   /// Session/history REST surface (dashboard-backed for single sign-in).
   /// Assignable so tests can serve history pages.
@@ -521,6 +527,21 @@ class NextGenGateway extends ChangeNotifier {
     if (wake != null && !wake.isCompleted) wake.complete();
   }
 
+  WsClient? _resumeReplacement;
+
+  /// Timers can be suspended with the phone asleep. Recheck the socket's
+  /// heartbeat on resume and skip backoff for this deliberate reconnect.
+  void resumeConnection() {
+    final socket = _ws;
+    if (socket != null && socket.heartbeatOverdue) {
+      _resumeReplacement = socket;
+      _set(const NgConnectionState(NgConnectionPhase.connecting));
+      socket.close();
+    } else if (!state.isConnected) {
+      retry();
+    }
+  }
+
   Future<String?> _mintTicket() async {
     final res = await dashboard.apiRequest('POST', 'auth/ws-ticket');
     if (res.statusCode == 401) {
@@ -615,6 +636,11 @@ class NextGenGateway extends ChangeNotifier {
             _connectedAt != null &&
             DateTime.now().difference(_connectedAt!) >
                 const Duration(seconds: 30);
+        if (identical(client, _resumeReplacement)) {
+          _resumeReplacement = null;
+          _attempt = 0;
+          continue;
+        }
         if (held) _attempt = 0;
         await _backoffWait(ngL.ng_connection_lost);
       } on _Retry catch (e) {
@@ -781,6 +807,7 @@ class NextGenGateway extends ChangeNotifier {
   void stop() {
     // An explicit stop also cancels a wake-up restart.
     _pausedForSleep = false;
+    _resumeReplacement = null;
     _running = false;
     for (final pending in _connectionWaits.toList()) {
       if (!pending.isCompleted) {

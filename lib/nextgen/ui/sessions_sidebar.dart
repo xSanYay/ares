@@ -1,12 +1,15 @@
 // The NextGen sidebar (Kyllene's session drawer): search, shortcut tiles,
 // pinned chats, All / Running / Needs you filters and the gateway switcher.
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 
 import '../../core/models/session.dart';
+import '../../core/services/offline_chat_store.dart';
 import '../../core/models/session_search_hit.dart';
 import '../../core/services/session_search_projection.dart';
 import '../../core/services/session_search_preferences.dart';
@@ -18,6 +21,7 @@ import '../../core/utils/session_sources.dart';
 import '../../core/widgets/copy_session_id.dart';
 import '../../core/widgets/session_organisation.dart';
 import '../data/seen_chats.dart';
+import '../data/history_rows.dart';
 import '../theme/nextgen_theme.dart';
 import 'nextgen_scope.dart';
 import 'widgets.dart';
@@ -80,12 +84,69 @@ class NgSessionsModel extends ChangeNotifier {
     _changedDebounce?.cancel();
     query = '';
     error = null;
+    offline = false;
+    _restored = false;
     _browseRows = [];
     excerpts = {};
     sessions = [];
     _serverOffset = 0;
     hasMore = false;
     _listen();
+  }
+
+  bool offline = false;
+  bool _prefetching = false;
+  bool _restored = false;
+  StreamSubscription<void>? _reconnect;
+
+  Future<void> _rememberRoster({bool prefetch = false}) async {
+    final gateway = scope.gateway;
+    final store = gateway.offlineChats;
+    if (_browsingCrons || query.isNotEmpty) return;
+    final shown = _browseRows
+        .where((row) => !row.archived && !row.isLocalDraft && includesChat(row))
+        .toList();
+    if (!store.enabled) return;
+    await store.writeRoster(shown);
+    if (!prefetch ||
+        _prefetching ||
+        !identical(scope.gateway, gateway) ||
+        !gateway.workspace.isCurrent)
+      return;
+    _prefetching = true;
+    try {
+      shown.sort((a, b) => b.lastActive.compareTo(a.lastActive));
+      final recent = shown.take(OfflineChatStore.recentCount).toList();
+      final finished = await store.freshHistories(recent);
+      final pending = recent
+          .where((row) => !finished.contains(row.id))
+          .toList();
+      for (var index = 0; index < pending.length; index += 2) {
+        if (!identical(scope.gateway, gateway) || !gateway.workspace.isCurrent)
+          return;
+        await Future.wait(
+          pending.skip(index).take(2).map((row) async {
+            try {
+              final at = DateTime.now().millisecondsSinceEpoch;
+              final rows = await ngDecodeHistory(
+                await gateway.api.getMessagesBytes(
+                  row.id,
+                  limit: 60,
+                  latest: true,
+                ),
+              );
+              if (gateway.workspace.isCurrent) {
+                await store.writeHistory(row.id, rows, requestedAt: at);
+              }
+            } catch (_) {
+              // A failed prefetch never removes the copy already on the phone.
+            }
+          }),
+        );
+      }
+    } finally {
+      _prefetching = false;
+    }
   }
 
   List<Session> sessions = [];
@@ -147,6 +208,8 @@ class NgSessionsModel extends ChangeNotifier {
   /// 1 Hz HTTP churn while multiple chats stream.
   void _listen() {
     _changes?.cancel();
+    _reconnect?.cancel();
+    _reconnect = scope.gateway.reconnected.listen((_) => unawaited(refresh()));
     _changes = scope.gateway.events.listen((event) {
       if (event.type != 'sessions.changed' && event.type != 'session.title') {
         return;
@@ -295,6 +358,25 @@ class NgSessionsModel extends ChangeNotifier {
     error = null;
     notifyListeners();
     try {
+      if (!_restored &&
+          !browsingCrons &&
+          query.isEmpty &&
+          scope.gateway.offlineChats.enabled) {
+        _restored = true;
+        unawaited(
+          scope.gateway.offlineChats.readRoster().then((saved) {
+            if (generation != _generation ||
+                (!loading && !offline) ||
+                saved.isEmpty ||
+                _browseRows.isNotEmpty) {
+              return;
+            }
+            _browseRows = sessions = saved;
+            offline = !scope.gateway.state.isConnected;
+            notifyListeners();
+          }),
+        );
+      }
       if (query.isNotEmpty) {
         if (!searchAccess.value) {
           _projectSearch(const []);
@@ -358,6 +440,8 @@ class NgSessionsModel extends ChangeNotifier {
         _browseRows = sessions = collected.where((s) => !_removed(s)).toList();
         _serverOffset = offset;
         hasMore = more;
+        offline = false;
+        if (!browsingCrons) unawaited(_rememberRoster(prefetch: true));
       }
       // The chat on screen is read through whatever the list now says.
       final current = currentId;
@@ -370,6 +454,14 @@ class NgSessionsModel extends ChangeNotifier {
     } catch (e) {
       if (generation != _generation) return;
       if (query.isNotEmpty) _projectSearch(const []);
+      if (scope.gateway.offlineChats.enabled &&
+          (e is SocketException ||
+              e is TimeoutException ||
+              e is http.ClientException)) {
+        offline = true;
+        hasMore = false;
+        return;
+      }
       error = query.isEmpty
           ? '$e'.replaceFirst('Exception: ', '')
           : e is SessionSearchException
@@ -476,6 +568,7 @@ class NgSessionsModel extends ChangeNotifier {
     excerpts.remove(id);
     _browseRows.removeWhere((s) => s.id == id);
     sessions.removeWhere((s) => s.id == id);
+    unawaited(_rememberRoster());
     notifyListeners();
   }
 
@@ -487,6 +580,7 @@ class NgSessionsModel extends ChangeNotifier {
     _debounce?.cancel();
     _changedDebounce?.cancel();
     _changes?.cancel();
+    _reconnect?.cancel();
     super.dispose();
   }
 }
@@ -958,6 +1052,10 @@ class NgSessionsSidebarState extends State<NgSessionsSidebar> {
                       ],
                       if (pinned.isNotEmpty && rest.isNotEmpty)
                         NgSectionLabel(ngL.ng_recent),
+                      if (widget.model.offline)
+                        const NgOfflineBanner(
+                          label: 'Offline. Showing saved chats.',
+                        ),
                       if (widget.model.error != null &&
                           (widget.model.query.isNotEmpty || all.isEmpty))
                         Padding(
@@ -1535,4 +1633,41 @@ class _NgRowActionsState extends State<_NgRowActions> {
       ),
     ),
   );
+}
+
+class NgOfflineBanner extends StatelessWidget {
+  const NgOfflineBanner({required this.label, this.onRetry, super.key});
+  final String label;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = NgColors.of(context);
+    return ColoredBox(
+      key: const ValueKey('ng-offline-banner'),
+      color: colors.well,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        child: Row(
+          children: [
+            Icon(Icons.cloud_off_outlined, size: 16, color: colors.text3),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                label,
+                style: NgType.caption.copyWith(color: colors.text),
+              ),
+            ),
+            if (onRetry != null)
+              IconButton(
+                tooltip: ngL.ng_retry,
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.refresh, size: 18),
+                onPressed: onRetry,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }

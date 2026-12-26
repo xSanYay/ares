@@ -65,7 +65,9 @@ void main() {
         'message_id': 'reply-1',
         'content': 'first reply',
       },
-      {'role': 'tool', 'timestamp': 130, 'content': 'tool details'},
+      {'role': 'user', 'timestamp': 125, 'content': 'next prompt'},
+      {'role': 'assistant', 'timestamp': 130, 'content': 'Let me check.'},
+      {'role': 'tool', 'timestamp': 135, 'content': 'tool details'},
       {
         'role': 'assistant',
         'timestamp': 140,
@@ -169,5 +171,43 @@ void main() {
         isFalse,
       );
     });
+  });
+
+  group('cron result chat scoping', () {
+    final result = AgentInboxItem(
+      profile: 'finance-advisor',
+      sessionId: 'cron_output:daily-finance:run-1',
+      title: 'Daily finance',
+      preview: 'Finance update',
+      timestamp: DateTime.utc(2026, 12, 22, 8),
+      kind: AgentInboxMessageKind.cron,
+      isUnread: true,
+    );
+
+    test('does not project a profile result into a new or different chat', () {
+      expect(ngCronResultBelongsToChat(result, chatSessionId: null), isFalse);
+      expect(
+        ngCronResultBelongsToChat(result, chatSessionId: 'new-chat'),
+        isFalse,
+      );
+    });
+
+    test(
+      'keeps the result in its run session or mapped delivery transcript',
+      () {
+        expect(
+          ngCronResultBelongsToChat(result, chatSessionId: result.sessionId),
+          isTrue,
+        );
+        expect(
+          ngCronResultBelongsToChat(
+            result,
+            chatSessionId: 'delivered-chat',
+            hasTranscriptDelivery: true,
+          ),
+          isTrue,
+        );
+      },
+    );
   });
 }

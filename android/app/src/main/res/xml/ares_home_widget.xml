@@ -1,0 +1,12 @@
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/ares_widget_description"
+    android:initialLayout="@layout/ares_home_widget"
+    android:minWidth="250dp"
+    android:minHeight="224dp"
+    android:minResizeWidth="190dp"
+    android:minResizeHeight="164dp"
+    android:targetCellWidth="4"
+    android:targetCellHeight="4"
+    android:resizeMode="horizontal|vertical"
+    android:updatePeriodMillis="0"
+    android:widgetCategory="home_screen" />

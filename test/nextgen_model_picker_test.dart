@@ -39,8 +39,9 @@ double _contrast(Color foreground, Color background) {
 Widget _app(
   NgChatController chat,
   NextGenGateway gateway,
-  ConnectionManager connections,
-) => MaterialApp(
+  ConnectionManager connections, {
+  bool agentWorkspace = false,
+}) => MaterialApp(
   localizationsDelegates: AppLocalizations.localizationsDelegates,
   supportedLocales: AppLocalizations.supportedLocales,
   theme: nextGenTheme(Brightness.dark, NextGenLook.instance),
@@ -54,7 +55,12 @@ Widget _app(
     reload: () async {},
     signInAgain: () async {},
     child: Scaffold(
-      body: NgChatView(chat: chat, onOpenSidebar: () {}, onNewChat: () {}),
+      body: NgChatView(
+        chat: chat,
+        onOpenSidebar: () {},
+        onNewChat: () {},
+        agentsHeader: agentWorkspace ? const Text('Agent') : null,
+      ),
     ),
   ),
 );
@@ -141,8 +147,10 @@ void main() {
   testWidgets('provider chips filter and clear the composer model list', (
     tester,
   ) async {
+    var inventoryReads = 0;
     final client = MockClient((request) async {
       if (request.url.path.endsWith('/model/options')) {
+        inventoryReads++;
         return http.Response(
           jsonEncode({
             'providers': [
@@ -208,6 +216,20 @@ void main() {
     );
     expect(find.text('gpt-5.2', skipOffstage: false), findsNothing);
     expect(find.text('claude-sonnet-4', skipOffstage: false), findsNothing);
+
+    final initialReads = inventoryReads;
+    expect(initialReads, greaterThan(0));
+    Navigator.of(
+      tester.element(find.byKey(const ValueKey('ng-model-search'))),
+    ).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('ng-model-picker')));
+    await tester.pumpAndSettle();
+    expect(find.text('gpt-5.2'), findsOneWidget);
+    expect(inventoryReads, initialReads);
+    await tester.tap(find.byTooltip('Refresh models'));
+    await tester.pumpAndSettle();
+    expect(inventoryReads, greaterThan(initialReads));
 
     await tester.pumpWidget(const SizedBox());
     chat.dispose();
@@ -744,36 +766,55 @@ void main() {
     client.close();
   });
 
-  testWidgets('NextGen assistant reply exposes the AI output report action', (
-    tester,
-  ) async {
-    const channel = MethodChannel('plugins.flutter.io/url_launcher');
-    final launches = <MethodCall>[];
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (call) async {
-          launches.add(call);
-          return true;
-        });
-    addTearDown(() {
+  for (final agentWorkspace in [false, true]) {
+    final surface = agentWorkspace ? 'agent workspace' : 'chat';
+    testWidgets('NextGen $surface reply exposes the AI output report action', (
+      tester,
+    ) async {
+      const channel = MethodChannel('plugins.flutter.io/url_launcher');
+      final launches = <MethodCall>[];
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, null);
-    });
-    final prefs = await SharedPreferences.getInstance();
-    final gateway = NextGenGateway(_connection());
-    final chat = NgChatController(gateway, sessionId: 'stored');
-    chat.debugApplyHistory([
-      {'role': 'assistant', 'content': 'A completed answer'},
-    ]);
-    await tester.pumpWidget(_app(chat, gateway, ConnectionManager(prefs)));
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.byTooltip('Report AI output'));
-    await tester.pumpAndSettle();
-    expect(launches, hasLength(1));
-    final args = Map<Object?, Object?>.from(launches.single.arguments as Map);
-    expect(args['url'], aresAiOutputReportUri.toString());
+          .setMockMethodCallHandler(channel, (call) async {
+            launches.add(call);
+            return true;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final gateway = NextGenGateway(_connection());
+      final chat = NgChatController(gateway, sessionId: 'stored');
+      chat.debugApplyHistory([
+        {'role': 'assistant', 'content': 'A completed answer'},
+      ]);
+      await tester.pumpWidget(
+        _app(
+          chat,
+          gateway,
+          ConnectionManager(prefs),
+          agentWorkspace: agentWorkspace,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      if (agentWorkspace) {
+        final reply = chat.items.whereType<NgAssistantItem>().single;
+        await tester.longPress(
+          find.byKey(ValueKey('ng-agent-bubble-${reply.key}')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Report AI output'));
+      } else {
+        await tester.tap(find.byTooltip('Report AI output'));
+      }
+      await tester.pumpAndSettle();
+      expect(launches, hasLength(1));
+      final args = Map<Object?, Object?>.from(launches.single.arguments as Map);
+      expect(args['url'], aresAiOutputReportUri.toString());
 
-    await tester.pumpWidget(const SizedBox());
-    chat.dispose();
-    gateway.dispose();
-  });
+      await tester.pumpWidget(const SizedBox());
+      chat.dispose();
+      gateway.dispose();
+    });
+  }
 }

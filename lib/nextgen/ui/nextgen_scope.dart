@@ -5,17 +5,40 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/services/connection_manager.dart';
 import '../../core/widgets/hermes_profile_picker.dart';
+import '../data/agent_inbox.dart';
 import '../data/nextgen_gateway.dart';
+
+typedef NgAgentEntry = ({
+  String? sessionId,
+  bool workspace,
+  bool fresh,
+  bool startedFreshFromDigest,
+  String? initialText,
+});
+
+typedef NgOpenAgent =
+    Future<void> Function(
+      HermesProfileChoices,
+      String?,
+      String?, {
+      required bool workspace,
+      required bool fresh,
+      bool startedFreshFromDigest,
+      String? initialText,
+    });
 
 class NgScope extends InheritedWidget {
   const NgScope({
     super.key,
     required this.connManager,
     required this.gateway,
+    this.digestCache,
     required this.connections,
     required this.switchTo,
     this.switchProfile,
     this.openAgent,
+    this.sendFromDigest,
+    this.activityProfiles,
     this.switchOverviewGateway,
     required this.addGateway,
     required this.signOut,
@@ -26,6 +49,7 @@ class NgScope extends InheritedWidget {
 
   final ConnectionManager connManager;
   final NextGenGateway gateway;
+  final NgDigestCache? digestCache;
   final List<SavedConnection> connections;
 
   /// Switches NextGen to another saved gateway.
@@ -35,13 +59,9 @@ class NgScope extends InheritedWidget {
   final Future<void> Function(HermesProfileChoices choices, String? profile)?
   switchProfile;
 
-  final Future<void> Function(
-    HermesProfileChoices,
-    String?,
-    String?, {
-    required bool workspace,
-  })?
-  openAgent;
+  final NgOpenAgent? openAgent;
+  final Future<String?> Function(String profile, String text)? sendFromDigest;
+  final Future<List<NextGenGateway>> Function(NextGenGateway)? activityProfiles;
   final Future<void> Function(String)? switchOverviewGateway;
 
   /// Opens the connect flow to add a gateway.

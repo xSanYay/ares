@@ -2481,6 +2481,13 @@ class WsClient {
 
   bool get isConnected => _connected;
 
+  bool get heartbeatOverdue =>
+      _connected &&
+      _lastLivenessMs > 0 &&
+      heartbeatDeadline > Duration.zero &&
+      DateTime.now().millisecondsSinceEpoch - _lastLivenessMs >=
+          heartbeatDeadline.inMilliseconds;
+
   /// Close the connection.
   void close() {
     if (!_connected && _channel == null) return;

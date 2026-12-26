@@ -211,6 +211,7 @@ internal object MobilePushBridge {
                 check(change == null || change.owner === owner) { "Foreign account change" }
                 check(owner.storageOperations == 0) { "Account storage pending" }
                 connectionChanges.remove(mutation)
+                android.os.Handler(android.os.Looper.getMainLooper()).post { AresHomeWidget.render(context) }
                 return snapshotMap(state)
             }
             "connectionChanged" -> {

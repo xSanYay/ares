@@ -2,6 +2,29 @@
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" tools:node="replace" />
     <application>
+        <receiver android:name=".AresHomeWidget" android:exported="false"
+            android:enabled="@bool/ares_assistant_available"
+            android:label="@string/ares_widget_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/ares_home_widget" />
+        </receiver>
+        <service
+            android:name=".AresAssistantService"
+            android:enabled="@bool/ares_assistant_available"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+            <meta-data android:name="android.voice_interaction" android:resource="@xml/ares_assistant" />
+        </service>
+        <service
+            android:name=".AresSessionService"
+            android:enabled="@bool/ares_assistant_available"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.private_updates"

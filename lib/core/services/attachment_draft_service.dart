@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:image/image.dart' as image_lib;
 import 'package:path_provider/path_provider.dart';
 
@@ -172,39 +173,16 @@ class AttachmentDraftService {
       _ensureRemoteSlot(existingDrafts);
     }
 
-    Uint8List? sourceBytes;
-    image_lib.Image? decoded;
     File? destination;
     var committed = false;
     try {
-      sourceBytes = await source.readAsBytes();
-      final format = _detectImageFormat(sourceBytes);
-      if (format == null) {
-        throw const AttachmentDraftException(
-          'Unsupported image format. Choose a JPEG, PNG, or WebP image.',
-        );
-      }
-      decoded = image_lib.decodeImage(sourceBytes);
-      sourceBytes = null;
-      if (decoded == null) {
-        throw const AttachmentDraftException(
-          'The selected JPEG, PNG, or WebP image could not be decoded safely.',
-        );
-      }
-
-      var sanitized = image_lib.bakeOrientation(decoded);
-      decoded = null;
-      sanitized
-        ..exif.clear()
-        ..iccProfile = null
-        ..textData = null;
-
+      // Read inside the worker so the source bytes never cross isolates.
+      final (format, outputBytes) = await compute(
+        _sanitizeImage,
+        sourcePath,
+        debugLabel: 'sanitize-chat-image',
+      );
       final outputIsJpeg = format == AttachmentImageFormat.jpeg;
-      Uint8List? outputBytes = outputIsJpeg
-          ? image_lib.encodeJpg(sanitized, quality: 85)
-          : image_lib.encodePng(sanitized, level: 6);
-      sanitized = image_lib.Image(width: 1, height: 1);
-
       final outputLength = outputBytes.length;
       if (mode == AttachmentDraftMode.rest &&
           outputLength > maxRestImageBytes) {
@@ -220,7 +198,6 @@ class AttachmentDraftService {
       final outputName = _replaceExtension(displayName, extension);
       destination = await _newCacheFile(extension);
       await _cacheFileWriter(destination, outputBytes);
-      outputBytes = null;
       final outputStat = await destination.stat();
       committed = true;
       return AttachmentDraft(
@@ -240,8 +217,6 @@ class AttachmentDraftService {
         'Unable to sanitize this image. Choose a valid JPEG, PNG, or WebP image.',
       );
     } finally {
-      sourceBytes = null;
-      decoded = null;
       if (!committed && destination != null) {
         await _deleteIfPresent(destination);
       }
@@ -594,7 +569,59 @@ class AttachmentDraftService {
     }
   }
 
-  AttachmentImageFormat? _detectImageFormat(Uint8List bytes) {
+  static (AttachmentImageFormat, Uint8List) _sanitizeImage(String sourcePath) {
+    final source = File(sourcePath).openSync();
+    final Uint8List bytes;
+    try {
+      // Recheck the opened file after dispatch and bound the read if the file
+      // grows between the length check and the read.
+      final length = source.lengthSync();
+      if (length <= 0) {
+        throw const AttachmentDraftException(
+          'The selected image is empty or unreadable.',
+        );
+      }
+      if (length > maxRemoteAttachmentDraftBytes) {
+        throw const AttachmentDraftException(
+          'The selected image exceeds the 64 MiB draft budget.',
+        );
+      }
+      bytes = source.readSync(length);
+    } finally {
+      source.closeSync();
+    }
+
+    final format = _detectImageFormat(bytes);
+    if (format == null) {
+      throw const AttachmentDraftException(
+        'Unsupported image format. Choose a JPEG, PNG, or WebP image.',
+      );
+    }
+    final decoded = image_lib.decodeImage(bytes);
+    if (decoded == null) {
+      throw const AttachmentDraftException(
+        'The selected JPEG, PNG, or WebP image could not be decoded safely.',
+      );
+    }
+
+    final orientation = decoded.exif.imageIfd.orientation;
+    final sanitized =
+        orientation != null && orientation >= 2 && orientation <= 8
+        ? image_lib.bakeOrientation(decoded)
+        : decoded;
+    sanitized
+      ..exif.clear()
+      ..iccProfile = null
+      ..textData = null;
+    return (
+      format,
+      format == AttachmentImageFormat.jpeg
+          ? image_lib.encodeJpg(sanitized, quality: 85)
+          : image_lib.encodePng(sanitized, level: 6),
+    );
+  }
+
+  static AttachmentImageFormat? _detectImageFormat(Uint8List bytes) {
     if (bytes.length >= 3 &&
         bytes[0] == 0xff &&
         bytes[1] == 0xd8 &&

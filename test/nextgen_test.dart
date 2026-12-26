@@ -453,6 +453,9 @@ void main() {
   });
 
   test('NextGenPreferences persist look and interface choice', () async {
+    SharedPreferences.setMockInitialValues({
+      'nextgen_ember_light_applied': true,
+    });
     final prefs = await SharedPreferences.getInstance();
     await NextGenPreferences.setEnabled(prefs, true);
     await NextGenPreferences.setAccent(prefs, NgAccent.green);

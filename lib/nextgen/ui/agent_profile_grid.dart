@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../data/agent_avatar_store.dart';
 import '../nextgen_preferences.dart';
+import '../theme/profile_color.dart';
 
 class AgentUnreadRing extends StatelessWidget {
   const AgentUnreadRing({super.key, required this.style, required this.child});
@@ -148,6 +149,13 @@ class _AgentProfileAvatarState extends State<AgentProfileAvatar> {
             width: diameter,
             height: diameter,
             decoration: const BoxDecoration(shape: BoxShape.circle),
+            foregroundDecoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: agentProfileColor(context, widget.profile),
+                width: 1.5,
+              ),
+            ),
             clipBehavior: Clip.antiAlias,
             child: image,
           ),
@@ -167,14 +175,14 @@ class _AgentProfileAvatarState extends State<AgentProfileAvatar> {
 
   Widget _placeholder(BuildContext context, String profile, double diameter) =>
       ColoredBox(
-        color: Theme.of(context).colorScheme.secondaryContainer,
+        color: agentProfileColor(context, profile).withValues(alpha: 0.16),
         child: Center(
           child: Text(
             humanizeAgentProfile(profile).characters.firstOrNull ?? '?',
             style: TextStyle(
               fontSize: diameter * 0.42,
               fontWeight: FontWeight.w600,
-              color: Theme.of(context).colorScheme.onSecondaryContainer,
+              color: agentProfileColor(context, profile),
             ),
           ),
         ),

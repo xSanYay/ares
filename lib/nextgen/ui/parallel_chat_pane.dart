@@ -22,11 +22,15 @@ class NgParallelChatPane extends StatefulWidget {
     required this.gateway,
     required this.session,
     required this.close,
+    this.existingChat,
     this.onOpenSession,
+    this.floatingComposer = false,
   }) : super(key: ValueKey((gateway, session.id)));
   final NextGenGateway gateway;
   final Session session;
   final VoidCallback close;
+  final NgChatController? existingChat;
+  final bool floatingComposer;
   final Future<void> Function(Session picked)? onOpenSession;
 
   @override
@@ -36,7 +40,7 @@ class NgParallelChatPane extends StatefulWidget {
 class _NgPaneState extends State<NgParallelChatPane>
     with WidgetsBindingObserver {
   late Session _session = widget.session;
-  late NgChatController _chat = _controllerFor(_session);
+  late NgChatController _chat = widget.existingChat ?? _controllerFor(_session);
   List<Session> _listed = const [];
 
   NgChatController _controllerFor(Session session) => NgChatController(
@@ -49,7 +53,11 @@ class _NgPaneState extends State<NgParallelChatPane>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    unawaited(_chat.open());
+    if (widget.existingChat == null) {
+      unawaited(_chat.open());
+    } else {
+      _chat.resync();
+    }
   }
 
   @override
@@ -60,7 +68,7 @@ class _NgPaneState extends State<NgParallelChatPane>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _chat.dispose();
+    if (!identical(_chat, widget.existingChat)) _chat.dispose();
     super.dispose();
   }
 
@@ -115,7 +123,9 @@ class _NgPaneState extends State<NgParallelChatPane>
     });
     unawaited(_chat.open());
     // The old view lets go of its controller as this frame rebuilds.
-    WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
+    if (!identical(previous, widget.existingChat)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
+    }
   }
 
   @override
@@ -124,6 +134,7 @@ class _NgPaneState extends State<NgParallelChatPane>
     key: ObjectKey(_chat),
     child: NgChatView(
       chat: _chat,
+      floatingComposer: widget.floatingComposer,
       onClose: widget.close,
       loadSessions: _loadSessions,
       onResume: (id, title) => unawaited(_resume(id, title)),

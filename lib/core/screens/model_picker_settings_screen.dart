@@ -98,10 +98,14 @@ class _ModelPickerSettingsScreenState extends State<ModelPickerSettingsScreen> {
       });
     }
     try {
-      final inventory = await loadModelPickerInventory(
+      final inventory = await ModelPickerInventoryCache.load(
         _resolveSource(),
         visibility: _visibility.value,
         everyProvider: true,
+        preferences: await SharedPreferences.getInstance(),
+        connection: widget.connection,
+        refresh: !initial,
+        isCurrent: () => mounted && generation == _generation,
       );
       if (!mounted || generation != _generation) return;
       setState(() {

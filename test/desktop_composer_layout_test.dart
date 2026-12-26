@@ -221,8 +221,8 @@ Future<void> _checkNextGen(
   for (final model in <String?>[null, _shortModel, _longModel]) {
     for (final state in _NgState.values) {
       final platform = defaultTargetPlatform;
-      // Android dictation runs through the native hands-free channel, not the
-      // speech plugin; its listening state only swaps the mic glyph.
+      // Android uses the audio recorder. Its recording state has its own
+      // composer and is covered by the voice-note tests.
       if (state == _NgState.listening && platform == TargetPlatform.android) {
         continue;
       }
@@ -288,9 +288,11 @@ Future<void> _checkNextGen(
           ? _iconButtonWithIcon(Icons.stop_rounded)
           : _iconButtonWithIcon(Icons.arrow_upward_rounded);
       expect(action, findsOneWidget, reason: '$label: send/stop');
-      final mic = _iconButtonWithIcon(
-        state == _NgState.listening ? Icons.mic : Icons.mic_none,
-      );
+      final mic = platform == TargetPlatform.android
+          ? find.byKey(const ValueKey('ng-audio-record'))
+          : _iconButtonWithIcon(
+              state == _NgState.listening ? Icons.mic : Icons.mic_none,
+            );
       expect(mic, findsOneWidget, reason: '$label: mic');
 
       final row = tester.getRect(_rowOf(action));
@@ -312,19 +314,20 @@ Future<void> _checkNextGen(
           '${showsStop ? 'stop' : 'send'} ${_r(actionRect)}',
         );
       }
-      // The model pill keeps its geometry: it hugs the attach button and is
-      // capped at half of the width the fixed controls leave free.
+      // The model pill hugs the attach button and gets more of the remaining
+      // space when the composer is narrow.
       final freeWidth =
           row.width - attachRect.width - micRect.width - actionRect.width;
+      final modelWidthCap = freeWidth * (row.width < 420 ? 2 / 3 : 1 / 2);
       checks.near(
         '$label pill.left vs attach.right',
         pillRect.left,
         attachRect.right,
       );
-      if (pillRect.width > freeWidth / 2 + _tolerance) {
+      if (pillRect.width > modelWidthCap + _tolerance) {
         checks.failures.add(
           '$label pill width ${pillRect.width.toStringAsFixed(1)} exceeds '
-          'half the free width ${(freeWidth / 2).toStringAsFixed(1)}',
+          'its share of the free width ${modelWidthCap.toStringAsFixed(1)}',
         );
       }
 

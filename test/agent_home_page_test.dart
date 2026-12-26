@@ -2,11 +2,15 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:hermes_android/core/services/connection_manager.dart';
 import 'package:hermes_android/l10n/app_localizations.dart';
+import 'package:hermes_android/nextgen/data/agent_inbox.dart';
 import 'package:hermes_android/nextgen/data/nextgen_gateway.dart';
 import 'package:hermes_android/nextgen/nextgen_preferences.dart';
+import 'package:hermes_android/nextgen/ui/agent_digest.dart';
 import 'package:hermes_android/nextgen/ui/agent_home_page.dart';
 import 'package:hermes_android/nextgen/ui/nextgen_scope.dart';
 import 'package:http/http.dart' as http;
@@ -29,6 +33,139 @@ class _ReconnectGateway extends NextGenGateway {
 }
 
 void main() {
+  testWidgets('Digest shows compact previews and expands one update on demand', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    const preview =
+        '- **Interview confirmed.**\n- [Bring your portfolio](https://example.test).';
+    const body =
+        '$preview\n\n## Full interview schedule\n\nThe interview starts at 2 pm.';
+    final confirmed = AgentInboxItem(
+      profile: 'personal',
+      sessionId: 'interview',
+      title: 'Interview',
+      preview: preview,
+      body: body,
+      timestamp: DateTime(2026, 1, 3),
+      kind: AgentInboxMessageKind.agentReply,
+      isUnread: true,
+    );
+    final reminder = AgentInboxItem(
+      profile: 'personal',
+      sessionId: 'reminder',
+      title: 'Reminder',
+      preview: 'Bring identification.',
+      timestamp: DateTime(2026, 1, 2),
+      kind: AgentInboxMessageKind.cron,
+      isUnread: true,
+    );
+    final opened = <AgentInboxItem>[];
+    final markedRead = <AgentInboxItem>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AgentDigest(
+            messages: [confirmed, reminder],
+            profiles: const ['personal'],
+            onMarkRead: markedRead.add,
+            onMarkAllRead: () {},
+            onRefresh: () async {},
+            onOpenCard: opened.addAll,
+            onFilter: (_) {},
+            onNewChat: (_) {},
+            isLoading: false,
+            opening: false,
+            triage: const SizedBox.shrink(),
+            avatarBuilder: (_, _) => const CircleAvatar(),
+          ),
+        ),
+      ),
+    );
+
+    final summary = find.text('Interview confirmed. Bring your portfolio.');
+    expect(tester.widget<Text>(summary).maxLines, 2);
+    expect(find.byType(MarkdownBody), findsNothing);
+    await tester.tap(find.byTooltip('Expand update').first);
+    await tester.pumpAndSettle();
+    expect(tester.widget<MarkdownBody>(find.byType(MarkdownBody)).data, body);
+    expect(opened, isEmpty);
+    expect(markedRead, isEmpty);
+
+    await tester.tap(find.byTooltip('Expand update'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<MarkdownBody>(find.byType(MarkdownBody)).data,
+      reminder.preview,
+    );
+    expect(summary, findsOneWidget);
+    await tester.tap(find.byTooltip('Collapse update'));
+    await tester.pumpAndSettle();
+    expect(find.byType(MarkdownBody), findsNothing);
+
+    await tester.tap(find.text('Group'));
+    await tester.pumpAndSettle();
+    expect(summary, findsOneWidget);
+    expect(find.byType(MarkdownBody), findsNothing);
+    await tester.tap(summary);
+    expect(opened, [confirmed]);
+    await tester.tap(find.byTooltip('Mark as read').last);
+    expect(markedRead, [reminder]);
+  });
+
+  testWidgets(
+    'Digest restores a saved snapshot and fences another account',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final connection = SavedConnection(
+        id: 'digest-cache',
+        label: 'Test gateway',
+        host: 'gateway.example',
+        port: 443,
+        apiKey: 'first-account',
+      );
+      final loadedAt = DateTime.now();
+      await NgDigestCache().save(connection, (
+        names: {'learning': 'Learning'},
+        snapshot: NgAgentInboxSnapshot(
+          profiles: ['learning'],
+          messages: [
+            AgentInboxItem(
+              profile: 'learning',
+              sessionId: 'run',
+              messageIdentity: 'result',
+              title: 'Morning lesson',
+              preview: 'A short preview',
+              timestamp: loadedAt,
+              kind: AgentInboxMessageKind.cron,
+              isUnread: true,
+            ),
+          ],
+          errors: {},
+          sessionsByProfile: {},
+        ),
+        loadedAt: loadedAt,
+      ));
+      final restarted = NgDigestCache();
+      final cached = await restarted.restore(connection);
+      expect(cached?.snapshot.messages.single.title, 'Morning lesson');
+      expect(cached?.snapshot.messages.single.isUnread, isTrue);
+      expect(
+        await restarted.restore(
+          connection.copyWith(apiKey: 'different-account'),
+        ),
+        isNull,
+      );
+      await NgDigestCache.forget(connection);
+      expect(await restarted.restore(connection), isNull);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.android}),
+  );
+
   testWidgets('profile home opens an agent or an exact unread chat', (
     tester,
   ) async {
@@ -82,6 +219,14 @@ void main() {
                     'last_read_at': 1749999900,
                     'last_active': 1750000000,
                   },
+                if (profile == 'journal')
+                  {
+                    'id': 'second-journal-session',
+                    'title': 'Second journal',
+                    'unread': true,
+                    'last_read_at': 1749999900,
+                    'last_active': 1749999990,
+                  },
                 if (profile == 'finance-advisor')
                   {
                     'id': 'current-finance',
@@ -98,6 +243,16 @@ void main() {
                   'role': 'assistant',
                   'content': 'The journal update is ready.',
                   'timestamp': 1750000000,
+                },
+              ],
+            },
+            '/api/sessions/second-journal-session/messages' => {
+              'messages': [
+                {
+                  'id': 'reply-2',
+                  'role': 'assistant',
+                  'content': '**A second journal update.**',
+                  'timestamp': 1749999990,
                 },
               ],
             },
@@ -168,33 +323,59 @@ void main() {
       ),
     );
     addTearDown(gateway.dispose);
-    final opened = <(String?, String?)>[];
+    final newChats = <(String?, String?)>[];
+    final sent = <(String, String)>[];
     final workspaceOpened = <(String?, String?)>[];
-    await tester.pumpWidget(
-      MaterialApp(
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        home: NgScope(
-          connManager: manager,
-          gateway: gateway,
-          connections: [connection],
-          switchTo: (_) async {},
-          addGateway: () async {},
-          signOut: (_) async {},
-          reload: () async {},
-          signInAgain: () async {},
-          child: NgAgentHomePage(
-            onOpenAgent: (_, profile, sessionId) async {
-              opened.add((profile, sessionId));
+    final digestCache = NgDigestCache();
+    var workspaceOpen = false;
+    var chatsOpened = 0;
+    Widget app() => MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: NgScope(
+        connManager: manager,
+        gateway: gateway,
+        digestCache: digestCache,
+        sendFromDigest: (profile, text) async {
+          sent.add((profile, text));
+          return 'sent-session-$profile';
+        },
+        connections: [connection],
+        switchTo: (_) async {},
+        addGateway: () async {},
+        signOut: (_) async {},
+        reload: () async {},
+        signInAgain: () async {},
+        child: StatefulBuilder(
+          builder: (context, update) => NgAgentHomePage(
+            workspaceOpen: workspaceOpen,
+            onOpenChats: () => chatsOpened++,
+            onCloseWorkspace: () => update(() => workspaceOpen = false),
+            onNewWorkspaceChat: (_, profile, draft) async {
+              newChats.add((profile, draft));
+              update(() => workspaceOpen = true);
             },
             onOpenWorkspaceChat: (_, profile, sessionId) async {
               workspaceOpened.add((profile, sessionId));
+              update(() => workspaceOpen = true);
             },
-            workspaceChat: const Center(child: Text('Current conversation')),
+            workspaceChat: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextButton(
+                    onPressed: () => update(() => workspaceOpen = false),
+                    child: const Text('Back to Digest'),
+                  ),
+                  const Text('Current conversation'),
+                ],
+              ),
+            ),
           ),
         ),
       ),
     );
+    await tester.pumpWidget(app());
     await tester.pumpAndSettle();
     expect(find.text('Server default'), findsNothing);
     online = true;
@@ -207,71 +388,130 @@ void main() {
       );
     }
     await tester.pumpAndSettle();
-    expect(find.text('Digest'), findsOneWidget);
-    expect(find.text('New chat'), findsNothing);
-    final unreadHeading = find.text('Unread messages');
-    expect(unreadHeading, findsOneWidget);
+    final digestHeading = find.text('Today’s Digest');
+    expect(digestHeading, findsOneWidget);
+    expect(find.byType(SegmentedButton<bool>), findsOneWidget);
     expect(find.bySemanticsLabel('Finance, 1 unread'), findsOneWidget);
-    expect(find.bySemanticsLabel('Journal, 1 unread'), findsOneWidget);
-    expect(find.bySemanticsLabel('All, 2 unread'), findsOneWidget);
+    expect(find.bySemanticsLabel('Journal, 2 unread'), findsOneWidget);
     expect(journalTranscriptReads, 1);
-    await tester.tap(find.byTooltip('Refresh'));
-    await tester.pumpAndSettle();
-    expect(journalTranscriptReads, 1);
+
+    online = false;
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(app());
+    expect(find.bySemanticsLabel('Journal, 2 unread'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    online = true;
+
     final financeMessage = find.text('Daily finance');
     final journalMessage = find.text('Unseen journal');
     expect(financeMessage, findsOneWidget);
     expect(journalMessage, findsOneWidget);
-    await tester.tap(find.bySemanticsLabel('Journal, 1 unread'));
+    final journalFilter = find.bySemanticsLabel('Journal, 2 unread');
+    await tester.tap(journalFilter);
+    await tester.pump(const Duration(milliseconds: 350));
     await tester.pumpAndSettle();
     expect(financeMessage, findsNothing);
     expect(journalMessage, findsOneWidget);
-    final financeFilter = find.bySemanticsLabel('Finance, 1 unread');
-    await tester.tap(financeFilter);
+    await tester.tap(journalFilter);
+    await tester.pump(const Duration(milliseconds: 350));
     await tester.pumpAndSettle();
     expect(financeMessage, findsOneWidget);
-    expect(journalMessage, findsNothing);
-    await tester.tap(find.bySemanticsLabel('All, 2 unread'));
+
+    await tester.tap(find.text('Group'));
     await tester.pumpAndSettle();
-    expect(financeMessage, findsOneWidget);
-    expect(journalMessage, findsOneWidget);
-    await tester.tap(find.byTooltip('Open recent profile'));
-    expect(opened.removeLast(), ('personal', null));
+    await tester.tap(find.widgetWithText(ListTile, 'Journal'));
+    await tester.pumpAndSettle();
+    expect(find.text('Choose a chat'), findsOneWidget);
+    final second = find.widgetWithText(ExpansionTile, 'Second journal');
+    expect(second, findsOneWidget);
+    await tester.tap(second);
+    await tester.pumpAndSettle();
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is MarkdownBody &&
+            widget.data == '**A second journal update.**',
+      ),
+      findsWidgets,
+    );
+    await tester.tap(
+      find.descendant(of: second, matching: find.byTooltip('Open chat')),
+    );
+    await tester.pumpAndSettle();
+    expect(workspaceOpened.removeLast(), ('journal', 'second-journal-session'));
+    await tester.tap(find.text('Back to Digest'));
+    await tester.pumpAndSettle();
+
+    final devsan = find.bySemanticsLabel('DevSan, 0 unread');
+    await tester.tap(devsan);
+    await tester.pump(const Duration(milliseconds: 60));
+    await tester.tap(devsan);
+    await tester.pumpAndSettle();
+    expect(newChats.removeLast(), ('devsan', null));
+    await tester.tap(find.text('Back to Digest'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), 'Message from Digest');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Send to Hermes'));
+    await tester.pumpAndSettle();
+    expect(sent, [('personal', 'Message from Digest')]);
+    expect(workspaceOpened.removeLast(), ('personal', 'sent-session-personal'));
+    expect(digestHeading, findsNothing);
+    await tester.tap(find.text('Back to Digest'));
+    await tester.pumpAndSettle();
+    expect(find.text('Message from Digest'), findsNothing);
+    await NextGenPreferences.setAskHermesProfile(
+      prefs,
+      connection.id,
+      'journal',
+    );
+    await tester.enterText(find.byType(TextField), 'Send to Journal');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Send to Hermes'));
+    await tester.pumpAndSettle();
+    expect(sent.last, ('journal', 'Send to Journal'));
+    expect(workspaceOpened.removeLast(), ('journal', 'sent-session-journal'));
+    await tester.tap(find.text('Back to Digest'));
+    await tester.pumpAndSettle();
+
     await NextGenPreferences.setRecentAgentChat(
       prefs,
       connection.id,
       profile: 'journal',
       sessionId: 'recent-chat',
     );
-    await tester.tap(find.byTooltip('Open recent profile'));
-    expect(opened.removeLast(), ('journal', 'recent-chat'));
-
-    await tester.drag(unreadHeading, const Offset(-140, 0));
+    await tester.tap(find.byTooltip('Chats'));
     await tester.pumpAndSettle();
     final workspaceChat = find.text('Current conversation');
     expect(workspaceChat, findsOneWidget);
     expect(find.text('Digest'), findsNothing);
     expect(find.byType(SegmentedButton), findsNothing);
     expect(workspaceOpened, [('journal', 'recent-chat')]);
+    expect(
+      find.byKey(const ValueKey('ng-workspace-profile-switcher')),
+      findsNothing,
+    );
+    await tester.drag(workspaceChat, const Offset(-140, 0));
+    await tester.pumpAndSettle();
     expect(find.text('Default'), findsOneWidget);
     expect(find.text('Server default'), findsNothing);
-    expect(
-      tester
-          .getRect(find.byKey(const ValueKey('ng-workspace-profile-switcher')))
-          .top,
-      greaterThan(tester.getRect(workspaceChat).bottom),
-    );
-    expect(unreadHeading, findsNothing);
+    expect(digestHeading, findsNothing);
     await tester.tap(find.text('Journal'));
+    await tester.pumpAndSettle();
     expect(workspaceOpened.last, ('journal', 'unseen-session'));
     expect(find.byTooltip('Conversations'), findsNothing);
     expect(find.byTooltip('Scheduled results'), findsNothing);
-    final switcherJournal = find.text('Journal');
+    await tester.drag(workspaceChat, const Offset(-140, 0));
+    await tester.pumpAndSettle();
+    final switcherJournal = find.byKey(
+      const ValueKey(('workspace-profile', 'journal')),
+    );
     final reorder = await tester.startGesture(
       tester.getCenter(switcherJournal),
     );
     await tester.pump(const Duration(milliseconds: 600));
-    await reorder.moveBy(const Offset(-115, 0));
+    await reorder.moveBy(const Offset(0, -82));
     await tester.pumpAndSettle();
     await reorder.up();
     await tester.pumpAndSettle();
@@ -282,28 +522,23 @@ void main() {
       order.indexOf('journal'),
       lessThan(order.indexOf('finance-advisor')),
     );
+    final drawerContext = tester.element(find.byType(Drawer));
+    Scaffold.of(drawerContext).closeEndDrawer();
+    await tester.pumpAndSettle();
     await tester.drag(workspaceChat, const Offset(140, 0));
     await tester.pumpAndSettle();
-    expect(unreadHeading, findsOneWidget);
-    await tester.drag(unreadHeading, const Offset(140, 0));
+    expect(chatsOpened, 1);
+    expect(digestHeading, findsNothing);
+    await tester.tap(find.text('Back to Digest'));
     await tester.pumpAndSettle();
-    expect(find.text('Personal'), findsOneWidget);
-    await tester.tap(find.text('DevSan'));
-    expect(opened, [('devsan', null)]);
-    await tester.drag(find.text('Learning'), const Offset(0, -140));
-    await tester.pumpAndSettle();
-    expect(unreadHeading, findsOneWidget);
-    await tester.tap(find.text('Unseen journal'));
-    expect(opened, [('devsan', null), ('journal', 'unseen-session')]);
-    await tester.drag(find.text('Unseen journal'), const Offset(-270, 0));
-    await tester.pumpAndSettle();
-    expect(find.text('Unseen journal'), findsNothing);
-    expect(find.bySemanticsLabel('Journal, 0 unread'), findsOneWidget);
-    expect(opened, [('devsan', null), ('journal', 'unseen-session')]);
+    expect(digestHeading, findsOneWidget);
     await tester.tap(find.text('Daily finance'));
     await tester.pumpAndSettle();
-    expect(opened.last, ('finance-advisor', 'matching-finance-delivery'));
-    expect(find.text('Already read', findRichText: true), findsNothing);
+    expect(workspaceOpened.last, (
+      'finance-advisor',
+      'matching-finance-delivery',
+    ));
+    expect(find.text('Current conversation'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

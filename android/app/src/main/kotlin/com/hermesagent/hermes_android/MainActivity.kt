@@ -1,5 +1,6 @@
 package com.hermesagent.hermes_android
 
+import android.app.role.RoleManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -26,7 +27,11 @@ class MainActivity : FlutterActivity() {
     private val maxSharedBytes = 64L * 1024L * 1024L
     private var shareChannel: MethodChannel? = null
     private var launchChannel: MethodChannel? = null
+    private var initialAssistant: Map<String, Any?>? = null
+    private var shareReady = false
     private var initialShareIntent: Intent? = null
+    private var initialWidgetTarget: Map<String, String>? = null
+    private var widgetTargetReady = false
     private var initialLaunchAction: String? = null
     // hermes:// links (com.hermesagent.ares/deeplink): the cold-start link, or a
     // warm one that arrived before Dart asked for the initial link.
@@ -38,18 +43,53 @@ class MainActivity : FlutterActivity() {
     private var handsFreeVoice: HandsFreeVoicePlugin? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (savedInstanceState == null) initialAssistant = AssistantHandoff.take(intent)
         initialShareIntent = intent.takeIf(::isShareIntent)
+        if (savedInstanceState == null) initialWidgetTarget = AresHomeWidget.target(this, intent)
         initialLaunchAction = launchActionFor(intent)
         // A recreated activity (rotation, process restore) re-reads the same
         // launch intent; only a fresh launch carries the link to Dart.
         if (savedInstanceState == null) pendingDeepLink = deepLinkFor(intent)
         super.onCreate(savedInstanceState)
+        if (!BuildConfig.PARKED_AUTOMOTIVE) runCatching { CronNotificationJob.schedule(this) }
         runCatching { MobilePushBridge.captureTap(this, intent) }
         if (intent?.action == HermesAutoNotifications.OPEN) runCatching { HermesAutoNotifications.receive(this, intent) }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ares/screenshot_watch")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "status" -> result.success(
+                        if (android.os.Build.VERSION.SDK_INT < 30) null
+                        else ScreenshotWatchJob.status(this)
+                    )
+                    "scan" -> ScreenshotWatchJob.scanNow(this) {
+                        result.success(ScreenshotWatchJob.status(this))
+                    }
+                    "enable" -> {
+                        val account = call.arguments as? String
+                        if (android.os.Build.VERSION.SDK_INT < 30 || account.isNullOrEmpty()) {
+                            result.success(false)
+                        } else if (ScreenshotWatchJob.hasPermission(this)) {
+                            result.success(ScreenshotWatchJob.enable(this, account))
+                        } else if (screenshotPermissionResult == null) {
+                            screenshotPermissionResult = result
+                            screenshotPermissionAccount = account
+                            val permissions = if (android.os.Build.VERSION.SDK_INT >= 34) {
+                                arrayOf(ScreenshotWatchJob.permission(), android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+                            } else arrayOf(ScreenshotWatchJob.permission())
+                            requestPermissions(permissions, 7492)
+                        } else result.success(false)
+                    }
+                    "disable" -> {
+                        ScreenshotWatchJob.disable(this)
+                        result.success(false)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         VoiceDraftMedia.install(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger,
             "com.hermesagent.hermes_android/recording_screen").setMethodCallHandler { call, result ->
@@ -112,9 +152,13 @@ class MainActivity : FlutterActivity() {
             setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getInitialShare" -> {
+                        shareReady = true
+                        val assistant = initialAssistant
+                        initialAssistant = null
                         val pending = initialShareIntent
                         initialShareIntent = null
-                        processShareIntent(pending) { payload -> result.success(payload) }
+                        if (assistant != null) result.success(assistant)
+                        else processShareIntent(pending) { payload -> result.success(payload) }
                     }
                     else -> result.notImplemented()
                 }
@@ -136,13 +180,34 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, AresHomeWidget.CHANNEL)
+            .setMethodCallHandler { call, result -> AresHomeWidget.handle(this, call, result) }
         launchChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, launchChannelName).apply {
             setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "getInitialWidgetTarget" -> {
+                        widgetTargetReady = true
+                        val target = initialWidgetTarget
+                        initialWidgetTarget = null
+                        result.success(target)
+                    }
                     "getInitialLaunchAction" -> {
                         val pending = initialLaunchAction
                         initialLaunchAction = null
                         result.success(pending)
+                    }
+                    "openAssistantSettings" -> {
+                        result.success(Build.VERSION.SDK_INT >= 31 && runCatching {
+                            val roles = getSystemService(RoleManager::class.java)
+                            if (roles != null && roles.isRoleAvailable(RoleManager.ROLE_ASSISTANT) &&
+                                !roles.isRoleHeld(RoleManager.ROLE_ASSISTANT)) {
+                                startActivityForResult(roles.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT), 6312)
+                            } else {
+                                startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
+                            }
+                        }.recoverCatching {
+                            startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+                        }.isSuccess)
                     }
                     "openAccessibilitySettings" -> {
                         val opened = runCatching {
@@ -178,8 +243,23 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private var screenshotPermissionResult: MethodChannel.Result? = null
+    private var screenshotPermissionAccount: String? = null
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != 7492) return
+        val account = screenshotPermissionAccount
+        screenshotPermissionResult?.success(
+            account != null && ScreenshotWatchJob.hasPermission(this) && ScreenshotWatchJob.enable(this, account)
+        )
+        screenshotPermissionResult = null
+        screenshotPermissionAccount = null
+    }
+
     override fun onResume() {
         super.onResume()
+        ScreenshotWatchJob.scanNow(this)
         WindowViewport.refresh(window.decorView)
         handsFreeVoice?.setForeground(true)
     }
@@ -254,6 +334,16 @@ class MainActivity : FlutterActivity() {
         WindowViewport.refresh(window.decorView)
         runCatching { MobilePushBridge.captureTap(this, intent) }
         if (intent?.action == HermesAutoNotifications.OPEN) runCatching { HermesAutoNotifications.receive(this, intent) }
+        AssistantHandoff.take(intent)?.let { draft ->
+            if (shareReady) shareChannel?.invokeMethod("sharePayload", draft)
+            else initialAssistant = draft
+            return
+        }
+        AresHomeWidget.target(this, intent)?.let { target ->
+            if (widgetTargetReady) launchChannel?.invokeMethod("widgetTarget", target)
+            else initialWidgetTarget = target
+            return
+        }
         deepLinkFor(intent)?.let { link ->
             val channel = deepLinkChannel
             if (channel != null && deepLinkReady) {

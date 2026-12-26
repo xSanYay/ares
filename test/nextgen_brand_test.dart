@@ -11,10 +11,18 @@ import 'package:hermes_android/core/services/notification_approval_authority.dar
 import 'package:hermes_android/core/services/turn_notification_service.dart';
 import 'package:hermes_android/core/services/hermes_deeplink.dart';
 import 'package:hermes_android/l10n/app_localizations.dart';
+import 'package:hermes_android/core/services/ws_client.dart'
+    show GatewayServerRequest;
+import 'package:hermes_android/nextgen/data/agent_inbox.dart';
+import 'package:hermes_android/nextgen/ui/agent_activity_island.dart';
+import 'package:hermes_android/nextgen/ui/agent_workspace.dart';
 import 'package:hermes_android/nextgen/data/chat_controller.dart';
+import 'package:hermes_android/nextgen/data/nextgen_gateway.dart'
+    show NextGenGateway, NgServerRequest;
 import 'package:hermes_android/nextgen/nextgen_l10n.dart';
 import 'package:hermes_android/nextgen/nextgen_preferences.dart';
 import 'package:hermes_android/nextgen/theme/nextgen_theme.dart';
+import 'package:hermes_android/nextgen/theme/profile_color.dart';
 import 'package:hermes_android/nextgen/ui/brand.dart';
 import 'package:hermes_android/nextgen/ui/chat_view.dart';
 import 'package:hermes_android/nextgen/ui/main_page.dart';
@@ -31,6 +39,29 @@ Future<void> _frames(WidgetTester t) async {
   }
 }
 
+class _ActivityGateway extends DemoGateway {
+  _ActivityGateway(String profile) : super(DateTime.now(), profile: profile);
+  List<Map<String, String>> activity = [];
+
+  @override
+  Future<Map<String, dynamic>> call(
+    String method,
+    Map<String, dynamic> params, {
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
+    if (method == 'session.active_list') return {'sessions': activity};
+    if (method == 'session.resume') {
+      return {
+        'session_id': 'runtime-${params['session_id']}',
+        'running': activity.any(
+          (row) => row['session_key'] == params['session_id'],
+        ),
+      };
+    }
+    return super.call(method, params, timeout: timeout);
+  }
+}
+
 Future<DemoGateway> _app(
   WidgetTester t, {
   Size size = const Size(393, 852),
@@ -42,11 +73,16 @@ Future<DemoGateway> _app(
   bool pane = false,
   bool agentHomepage = false,
   FakeRecorder? recorder,
+  DemoGateway? activityGateway,
+  List<NextGenGateway> activityProfiles = const [],
+  NgOpenAgent? openAgent,
+  NgDigestCache? digestCache,
 }) async {
   t.view.physicalSize = size;
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.reset);
-  final gateway = DemoGateway(DateTime.now(), withProjects: true);
+  final gateway =
+      activityGateway ?? DemoGateway(DateTime.now(), withProjects: true);
   final prefs = await SharedPreferences.getInstance();
   await prefs.setStringList('saved_connections', [
     jsonEncode(gateway.connection.toMap()),
@@ -67,12 +103,15 @@ Future<DemoGateway> _app(
           child: NgScope(
             connManager: manager,
             gateway: gateway,
+            openAgent: openAgent,
+            digestCache: digestCache,
             connections: [gateway.connection],
             switchTo: (_) async {},
             addGateway: () async {},
             signOut: (_) async {},
             reload: () async {},
             signInAgain: () async {},
+            activityProfiles: (_) async => activityProfiles,
             child: child!,
           ),
         ),
@@ -184,11 +223,189 @@ void main() {
     );
   });
 
+  testWidgets('clarify groups choices and reveals custom answers on demand', (
+    t,
+  ) async {
+    await _app(t, size: const Size(360, 780));
+    await t.tap(find.byKey(const Key('ng-brand-recent-release')));
+    await _frames(t);
+    final chat = t.widget<NgChatView>(find.byType(NgChatView)).chat;
+    chat.request = NgInputRequest.parse(
+      NgServerRequest(
+        GatewayServerRequest.forTesting(
+          id: 'clarify-test',
+          method: 'clarify',
+          params: {
+            'questions': [
+              {
+                'qid': 'calendar',
+                'question': 'Add this to Calendar?',
+                'choices': ['Add event'],
+              },
+              {
+                'qid': 'tasks',
+                'question': 'Add this to Tasks?',
+                'choices': ['Add task'],
+              },
+            ],
+          },
+        ),
+      ),
+    );
+    chat.showCommandNotice('Two decisions are ready.');
+    await _frames(t);
+    final apply = find.widgetWithText(FilledButton, 'Apply selected');
+    expect(t.widget<FilledButton>(apply).onPressed, isNull);
+    expect(find.text('Skip all'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+
+    await t.tap(find.text('Add event'));
+    await _frames(t);
+    expect(t.widget<FilledButton>(apply).onPressed, isNotNull);
+    await t.tap(find.text('Skip').first);
+    await _frames(t);
+    expect(t.widget<FilledButton>(apply).onPressed, isNull);
+
+    await t.tap(find.text('Other').last);
+    await _frames(t);
+    expect(find.byType(TextField), findsOneWidget);
+    await t.enterText(find.byType(TextField), 'Put it on my reading list');
+    await _frames(t);
+    expect(t.widget<FilledButton>(apply).onPressed, isNotNull);
+  });
+
+  testWidgets('swiping from Digest always starts an empty chat', (t) async {
+    final gateway = await _app(
+      t,
+      agentHomepage: true,
+      size: const Size(360, 740),
+    );
+    final digest = find.text('Today’s Digest');
+    final field = find.byKey(const ValueKey('ng-composer-field'));
+    await t.drag(digest, const Offset(-150, 0));
+    await _frames(t);
+    final first = t.widget<NgChatView>(find.byType(NgChatView)).chat;
+    expect(first.storedId, isNull);
+    await t.enterText(field, 'Keep my unsent draft');
+    await _frames(t);
+    await t.tap(find.byTooltip('Back to Digest'));
+    await _frames(t);
+    await t.drag(digest, const Offset(-150, 0));
+    await _frames(t);
+    expect(t.widget<NgChatView>(find.byType(NgChatView)).chat.storedId, isNull);
+    expect(t.widget<TextField>(field).controller!.text, isEmpty);
+    expect(
+      gateway.calls.where((call) => call.method == 'session.create'),
+      isEmpty,
+    );
+  });
+
+  testWidgets('swiping from an unscoped Digest uses the last chat profile', (
+    t,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    await NextGenPreferences.setRecentAgentChat(
+      prefs,
+      demoConnectionId,
+      profile: 'personal',
+      sessionId: 'previous-personal-chat',
+    );
+    final cache = NgDigestCache()
+      ..entry = (
+        names: {'default': 'Default', 'personal': 'Personal'},
+        snapshot: const NgAgentInboxSnapshot(
+          profiles: [null, 'personal'],
+          messages: [],
+          errors: {},
+          sessionsByProfile: {},
+        ),
+        loadedAt: DateTime.now(),
+      );
+    final opens = <(String?, String?, bool, bool, bool)>[];
+    final gateway = await _app(
+      t,
+      agentHomepage: true,
+      digestCache: cache,
+      openAgent:
+          (
+            _,
+            profile,
+            session, {
+            required workspace,
+            required fresh,
+            startedFreshFromDigest = false,
+            initialText,
+          }) async {
+            opens.add((
+              profile,
+              session,
+              workspace,
+              fresh,
+              startedFreshFromDigest,
+            ));
+          },
+    );
+    await t.drag(find.text('Today’s Digest'), const Offset(-150, 0));
+    await _frames(t);
+    expect(opens, [('personal', null, true, true, true)]);
+    expect(
+      gateway.calls.where((call) => call.method == 'session.create'),
+      isEmpty,
+    );
+  });
+
+  testWidgets(
+    'activity shows and opens scheduled updates from its own profile',
+    (t) async {
+      final gateway = _ActivityGateway('personal');
+      addTearDown(gateway.dispose);
+      AgentInboxItem result(String profile, String title) => AgentInboxItem(
+        profile: profile,
+        sessionId: title,
+        title: title,
+        preview: 'Result for $title',
+        timestamp: DateTime(2026, 12, 26),
+        kind: AgentInboxMessageKind.cron,
+      );
+      final personal = result('personal', 'Personal reminder');
+      final finance = result('finance', 'Finance summary');
+      final read = <String>[];
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AgentWorkspaceScope(
+              results: [finance, personal, personal],
+              unread: {finance.inboxId, personal.inboxId},
+              onRead: (item) => read.add(item.inboxId),
+              child: NgAgentActivityIsland(
+                gateway: gateway,
+                detailsHeight: 220,
+                onOpen: (_, _) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.text('1 new update'));
+      await t.pumpAndSettle();
+      expect(find.text('Finance summary'), findsNothing);
+      await t.tap(find.text('Personal reminder'));
+      await t.pumpAndSettle();
+      expect(
+        find.text('Result for Personal reminder', findRichText: true),
+        findsOneWidget,
+      );
+      expect(read, [personal.inboxId]);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets('workspace opens the real chat and returns to Digest', (t) async {
     await _app(t, agentHomepage: true, size: const Size(360, 780));
-    final digest = find.text('Unread messages');
+    final digest = find.text('Today’s Digest');
     expect(digest, findsOneWidget);
-    await t.drag(digest, const Offset(-150, 0));
+    await t.tap(find.byTooltip(ngL.ng_chats));
     await _frames(t);
     expect(find.byTooltip('Conversations'), findsNothing);
     expect(
@@ -217,7 +434,7 @@ void main() {
       find.byKey(const ValueKey('ng-transcript')),
     );
     final composerBounds = t.getRect(
-      find.byKey(const ValueKey('ng-composer-field')),
+      find.byKey(const ValueKey('ng-floating-composer')),
     );
     expect(transcriptBounds.width, 360);
     expect(composerBounds.left, lessThan(30));
@@ -235,6 +452,8 @@ void main() {
       findsNothing,
     );
 
+    await t.tap(find.byKey(const ValueKey('ng-composer-field')));
+    await _frames(t);
     await t.tap(find.byTooltip('Expand composer'));
     await _frames(t);
     await t.enterText(
@@ -267,11 +486,207 @@ void main() {
     expect(find.byType(NgChatView), findsOneWidget);
 
     expect(find.text('Digest'), findsNothing);
-    await t.tap(find.byTooltip('Back'));
+    await t.tap(find.byTooltip('Back to Digest'));
     await _frames(t);
     expect(digest, findsOneWidget);
     expect(find.byType(NgChatView), findsNothing);
   });
+
+  testWidgets(
+    'floating composer expands in place and anchors attachments above the keyboard',
+    (t) async {
+      await _app(t, agentHomepage: true, size: const Size(360, 740));
+      await t.drag(find.text('Today’s Digest'), const Offset(-150, 0));
+      await _frames(t);
+      final chat = t.widget<NgChatView>(find.byType(NgChatView)).chat;
+      chat.showCommandNotice('Test message');
+      await _frames(t);
+      final composer = find.byKey(const ValueKey('ng-floating-composer'));
+      final transcript = find.byKey(const ValueKey('ng-transcript'));
+      final field = find.byKey(const ValueKey('ng-composer-field'));
+      final model = find.byKey(const ValueKey('ng-model-picker'));
+      final plus = find.byKey(const ValueKey('ng-floating-attach'));
+      final idle = t.getRect(composer);
+      expect(idle.height, lessThan(64));
+      expect(t.getRect(transcript).bottom, greaterThan(idle.top));
+      expect(model, findsNothing);
+      final initialEditor = t.element(field);
+
+      await t.tap(field);
+      t.view.viewInsets = const FakeViewPadding(bottom: 340);
+      await _frames(t);
+      expect(t.element(field), same(initialEditor));
+      expect(model, findsOneWidget);
+      expect(t.getRect(composer).height, greaterThan(idle.height));
+      expect(t.getRect(composer).bottom, lessThan(400));
+      await t.enterText(field, 'Keep this draft');
+      await t.tap(plus);
+      await _frames(t);
+      final camera = find.widgetWithText(MenuItemButton, ngL.ng_camera);
+      expect(camera, findsOneWidget);
+      expect(
+        find.widgetWithText(MenuItemButton, ngL.ng_photos),
+        findsOneWidget,
+      );
+      expect(find.widgetWithText(MenuItemButton, ngL.ng_files), findsOneWidget);
+      expect(t.getRect(camera).bottom, lessThan(400));
+      expect(t.widget<TextField>(field).controller!.text, 'Keep this draft');
+      expect(t.takeException(), isNull);
+
+      await t.tapAt(const Offset(355, 70));
+      await _frames(t);
+      expect(camera, findsNothing);
+      await t.enterText(field, '');
+      t.view.resetViewInsets();
+      await _frames(t);
+      expect(model, findsNothing);
+      expect(t.getRect(composer).height, idle.height);
+    },
+  );
+
+  testWidgets(
+    'activity reviews another profile and preserves the current draft',
+    (t) async {
+      final personal = _ActivityGateway('personal')
+        ..activity = [
+          {
+            'id': 'runtime-garden',
+            'session_key': 'garden',
+            'title': 'Current conversation',
+            'status': 'working',
+          },
+          {
+            'id': 'runtime-old',
+            'session_key': 'old',
+            'title': 'Recently completed',
+            'status': 'idle',
+          },
+        ];
+      final coding = _ActivityGateway('coding')
+        ..activity = [
+          personal.activity.first,
+          {
+            'id': 'runtime-tests',
+            'session_key': 'tests',
+            'title': 'Running tests',
+            'status': 'working',
+          },
+        ];
+      final research = _ActivityGateway('research')
+        ..activity = [
+          personal.activity.first,
+          {
+            'id': 'runtime-paper',
+            'session_key': 'paper',
+            'title': 'Review sources',
+            'status': 'working',
+          },
+        ];
+      addTearDown(coding.dispose);
+      addTearDown(research.dispose);
+      coding.bindRuntime('runtime-tests', 'tests');
+      research.bindRuntime('runtime-paper', 'paper');
+      research.debugRequest(
+        GatewayServerRequest.forTesting(
+          id: 'review-sources',
+          method: 'approval',
+          params: {
+            'session_id': 'runtime-paper',
+            'command': 'Read local sources',
+          },
+        ),
+      );
+      await _app(
+        t,
+        agentHomepage: true,
+        size: const Size(360, 740),
+        activityGateway: personal,
+        activityProfiles: [coding, research],
+      );
+      await t.tap(find.byTooltip(ngL.ng_chats));
+      await _frames(t);
+      final original = t.widget<NgChatView>(find.byType(NgChatView)).chat;
+      final editor = find.byType(TextField);
+      await t.enterText(editor, 'Keep this draft');
+      t.view.viewInsets = const FakeViewPadding(bottom: 300);
+      await _frames(t);
+
+      final island = find.byKey(const ValueKey('agent-activity-island'));
+      expect(find.text('1 working'), findsOneWidget);
+      expect(find.text('1 needs you'), findsOneWidget);
+      await t.tap(find.text('1 working'));
+      await _frames(t);
+      expect(find.text('Agent activity'), findsOneWidget);
+      expect(find.textContaining('Recently completed'), findsNothing);
+      expect(find.text('Current conversation'), findsNothing);
+      expect(t.takeException(), isNull);
+      final context = t.element(island);
+      final palette = [
+        'personal',
+        'coding',
+        'research',
+      ].map((profile) => agentProfileColor(context, profile)).toSet();
+      expect(palette, hasLength(3));
+
+      final review = find.descendant(of: island, matching: find.text('Review'));
+      await t.tap(review);
+      t.view.resetViewInsets();
+      await _frames(t);
+      final task = find.byWidgetPredicate(
+        (widget) =>
+            widget is NgChatView && identical(widget.chat.gateway, research),
+      );
+      expect(t.widget<NgChatView>(task).chat.storedId, 'paper');
+      expect(find.text('Read local sources'), findsWidgets);
+      await t.tap(find.byTooltip('Close').last);
+      await _frames(t);
+      expect(
+        t.widget<NgChatView>(find.byType(NgChatView)).chat,
+        same(original),
+      );
+      expect(t.widget<TextField>(editor).controller?.text, 'Keep this draft');
+
+      await t.tap(find.textContaining('Running tests'));
+      await _frames(t);
+      final runningTask = find.byWidgetPredicate(
+        (widget) =>
+            widget is NgChatView && identical(widget.chat.gateway, coding),
+      );
+      expect(t.widget<NgChatView>(runningTask).chat.storedId, 'tests');
+      await t.tap(find.byTooltip('Close').last);
+      await _frames(t);
+      expect(t.widget<TextField>(editor).controller?.text, 'Keep this draft');
+
+      research.forgetRequest('review-sources');
+      research.activity = [personal.activity.first];
+      coding.activity = [personal.activity.first];
+      await t.pump(const Duration(seconds: 13));
+      await _frames(t);
+      expect(island, findsNothing);
+    },
+  );
+
+  testWidgets(
+    'floating composer keeps Send above the keyboard at large text sizes',
+    (t) async {
+      await _app(t, agentHomepage: true, size: const Size(320, 640), scale: 2);
+      await t.drag(find.text('Today’s Digest'), const Offset(-150, 0));
+      await _frames(t);
+      final field = find.byKey(const ValueKey('ng-composer-field'));
+      await t.tap(field);
+      t.view.viewInsets = const FakeViewPadding(bottom: 340);
+      await _frames(t);
+      await t.enterText(
+        field,
+        List.filled(32, 'A long draft for Hermes').join('\n'),
+      );
+      await _frames(t);
+      final send = find.byTooltip(ngL.ng_send);
+      expect(send.hitTestable(), findsOneWidget);
+      expect(t.getRect(send).bottom, lessThan(300));
+      expect(t.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'holding the Android mic stops on release unless locked',
@@ -320,6 +735,29 @@ void main() {
       await _frames(t);
       expect(recorder.live, isTrue);
       expect(find.byIcon(Icons.lock_outline), findsOneWidget);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.android}),
+  );
+
+  testWidgets(
+    'releasing the mic during slow startup keeps recording once ready',
+    (t) async {
+      final permission = Completer<bool>();
+      final recorder = FakeRecorder()..permissionGate = permission;
+      await _app(t, pane: true, recorder: recorder);
+      final mic = find.byKey(const ValueKey('ng-audio-record'));
+      final gesture = await t.startGesture(t.getCenter(mic));
+      await t.pump(const Duration(milliseconds: 350));
+      expect(recorder.live, isFalse);
+      await gesture.up();
+      permission.complete(true);
+      await _frames(t);
+      expect(recorder.live, isTrue);
+      expect(find.byIcon(Icons.lock_outline), findsOneWidget);
+      await t.tap(find.byTooltip('Stop recording'));
+      await _frames(t);
+      expect(recorder.live, isFalse);
+      expect(find.text('Recorded'), findsOneWidget);
     },
     variant: TargetPlatformVariant({TargetPlatform.android}),
   );
