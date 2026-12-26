@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build:
-    if: github.event_name != 'workflow_dispatch' || !inputs.automotive_only
+    if: github.repository != 'xSanYay/ares' && (github.event_name != 'workflow_dispatch' || !inputs.automotive_only)
     name: Build and verify APK
     runs-on: ubuntu-latest
     env:
@@ -324,7 +324,7 @@ jobs:
 
   automotive:
     name: Build and verify Automotive AAB (no publishing)
-    if: github.event_name == 'workflow_dispatch' && inputs.automotive_only
+    if: github.repository != 'xSanYay/ares' && github.event_name == 'workflow_dispatch' && inputs.automotive_only
     permissions:
       contents: read
     runs-on: ubuntu-latest

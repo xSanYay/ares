@@ -1,49 +1,40 @@
-name: Ares ARM64 release
+name: Ares ARM64 APK
 
 on:
   push:
-    tags:
-      - 'ares-v*'
+    branches:
+      - main
 
 permissions:
   contents: read
 
-concurrency:
-  group: ares-arm64-release
-  cancel-in-progress: false
-
 jobs:
   build:
-    if: github.repository == 'xSanYay/ares' && github.ref_type == 'tag'
+    if: github.repository == 'xSanYay/ares'
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.release.outputs.version }}
-      build-number: ${{ steps.release.outputs.build-number }}
+      version: ${{ steps.apk-version.outputs.version }}
+      build-number: ${{ steps.apk-version.outputs.build-number }}
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
           persist-credentials: false
 
-      - name: Check tag and release commit
-        id: release
+      - name: Set APK version
+        id: apk-version
         shell: bash
         run: |
-          if [[ "$GITHUB_REF_PROTECTED" != true ]]; then
-            echo "Configure an active tag ruleset for ares-v* before releasing."
+          version="$(sed -nE 's/^version: *([0-9]+\.[0-9]+\.[0-9]+)\+[0-9]+ *$/\1/p' pubspec.yaml)"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Set version in pubspec.yaml to MAJOR.MINOR.PATCH+BUILD."
             exit 1
           fi
-          if [[ ! "$GITHUB_REF_NAME" =~ ^ares-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\+([1-9][0-9]{0,8})$ ]]; then
-            echo "Use a tag such as ares-v5.0.15+5015."
+          # Start above the existing local ARM64 APKs and increment on each push.
+          build_number=$((5054 + GITHUB_RUN_NUMBER))
+          if (( build_number > 209999999 )); then
+            echo "The build number exceeds Android's version-code limit after the ABI offset."
             exit 1
           fi
-          version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
-          build_number="${BASH_REMATCH[4]}"
-          if (( build_number <= 5014 || build_number > 209999999 )); then
-            echo "The build number must upgrade Ares 5.0.14 and fit Android's version-code limit."
-            exit 1
-          fi
-          git merge-base --is-ancestor HEAD refs/remotes/origin/main
           printf 'version=%s\nbuild-number=%s\n' "$version" "$build_number" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-java@v6
@@ -61,8 +52,8 @@ jobs:
 
       - name: Build unsigned ARM64 APK
         env:
-          VERSION: ${{ steps.release.outputs.version }}
-          BUILD_NUMBER: ${{ steps.release.outputs.build-number }}
+          VERSION: ${{ steps.apk-version.outputs.version }}
+          BUILD_NUMBER: ${{ steps.apk-version.outputs.build-number }}
         run: |
           flutter pub get
           flutter build apk --no-pub --release --target-platform android-arm64 \
@@ -77,12 +68,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  sign-and-publish:
+  sign:
     needs: build
     runs-on: ubuntu-latest
     environment: ares-release
-    permissions:
-      contents: write
     env:
       VERSION: ${{ needs.build.outputs.version }}
       BUILD_NUMBER: ${{ needs.build.outputs.build-number }}
@@ -135,40 +124,8 @@ jobs:
           python3 scripts/check_local_apk.py \
             "release-assets/ares-$VERSION-$BUILD_NUMBER-arm64.apk" "$VERSION" "$BUILD_NUMBER"
 
-      - name: Write update manifest
-        run: |
-          python3 - <<'PY'
-          import hashlib
-          import json
-          import os
-          from pathlib import Path
-
-          version = os.environ["VERSION"]
-          build_number = int(os.environ["BUILD_NUMBER"])
-          apk = Path(f"release-assets/ares-{version}-{build_number}-arm64.apk")
-          with apk.open("rb") as file:
-              checksum = hashlib.file_digest(file, "sha256").hexdigest()
-          if apk.stat().st_size > 160 * 1024 * 1024:
-              raise SystemExit("APK exceeds Ares's download limit")
-          apk.with_name("ares-update.json").write_text(json.dumps({
-              "version": version,
-              "versionCode": build_number * 10 + 2,
-              "file": apk.name,
-              "size": apk.stat().st_size,
-              "sha256": checksum,
-          }) + "\n")
-          PY
-
-      - name: Publish signed APK and manifest
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          latest="$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 \
-            --json isLatest,tagName --jq '.[] | select(.isLatest) | .tagName')"
-          if [[ "$latest" =~ ^ares-v[0-9]+\.[0-9]+\.[0-9]+\+([1-9][0-9]{0,8})$ ]] && \
-             (( BUILD_NUMBER <= BASH_REMATCH[1] )); then
-            echo "The latest Ares release already has this build number or a newer one."
-            exit 1
-          fi
-          gh release create "$GITHUB_REF_NAME" release-assets/*.apk release-assets/ares-update.json \
-            --verify-tag --latest --title "Ares $VERSION" --generate-notes
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ares-arm64
+          path: release-assets/ares-${{ env.VERSION }}-${{ env.BUILD_NUMBER }}-arm64.apk
+          if-no-files-found: error
