@@ -1,3 +1,4 @@
+import 'a2ui_preview.dart';
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -33,10 +34,13 @@ List<Widget> richProseWidgets({
   required String text,
   required Widget Function(String text) markdown,
   bool tablesOnly = false,
+  bool extractTables = true,
   WidgetHtmlReader? readHtml,
   Future<void> Function(String prompt)? onIntent,
 }) {
-  final pieces = tablesOnly ? splitTableProse(text) : splitRichProse(text);
+  final pieces = tablesOnly
+      ? splitTableProse(text)
+      : splitRichProse(text, extractTables: extractTables);
   if (pieces.length == 1 && pieces.single is ProsePiece) {
     return [markdown(text)];
   }
@@ -69,6 +73,7 @@ class RichFence extends StatelessWidget {
     required this.fallback,
     this.readHtml,
     this.onIntent,
+    this.onA2uiIntent,
   });
 
   final String? language;
@@ -77,10 +82,18 @@ class RichFence extends StatelessWidget {
   final Widget fallback;
   final WidgetHtmlReader? readHtml;
   final Future<void> Function(String prompt)? onIntent;
+  final Future<void> Function(String prompt)? onA2uiIntent;
 
   @override
   Widget build(BuildContext context) {
     final clean = sanitizeLanguageTag(language);
+    if (clean == 'a2ui') {
+      return A2uiPreview(
+        code: code,
+        fallback: fallback,
+        onIntent: onA2uiIntent,
+      );
+    }
     final detection = detectArtifact(language, code);
     if (detection != null) {
       return ArtifactRevisionCard(

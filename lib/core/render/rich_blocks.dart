@@ -677,7 +677,11 @@ class RichPiece extends TranscriptPiece {
   final Object value;
 }
 
-List<TranscriptPiece> _piecesFromProse(String text, {bool tablesOnly = false}) {
+List<TranscriptPiece> _piecesFromProse(
+  String text, {
+  bool tablesOnly = false,
+  bool extractTables = true,
+}) {
   if (text.isEmpty) return const [];
   final matches = <_Hit>[];
   void take(RegExp pattern, Object? Function(RegExpMatch match) build) {
@@ -701,35 +705,16 @@ List<TranscriptPiece> _piecesFromProse(String text, {bool tablesOnly = false}) {
       return _mathLike(body) ? MathPiece(body, display: false) : null;
     });
   }
-  final lines = text.split('\n');
-  var offset = 0;
-  var row = 0;
-  while (row < lines.length) {
-    final lineStart = offset;
-    if (lines[row].contains('|') &&
-        row + 1 < lines.length &&
-        _separator(lines[row + 1]) &&
-        _cells(lines[row]).length == _cells(lines[row + 1]).length) {
-      final headers = _cells(lines[row]);
-      final rows = <List<String>>[];
-      var end = offset + lines[row].length + 1 + lines[row + 1].length;
-      var next = row + 2;
-      while (next < lines.length && lines[next].contains('|')) {
-        rows.add(_cells(lines[next]));
-        end += 1 + lines[next].length;
-        next++;
-      }
-      if (end <= text.length) {
-        matches.add(_Hit(lineStart, end, TablePiece(headers, rows)));
-      }
-      row = next;
-      offset = end + 1;
-      continue;
-    }
-    // Provider links (YouTube, TikTok, Maps…) stay ordinary Markdown links:
-    // Ares embeds no third-party player, so there is nothing to consent to.
-    offset += lines[row].length + 1;
-    row++;
+  if (extractTables) {
+    _takeTables(text, matches);
+  } else if (matches.isNotEmpty && text.contains('|')) {
+    final tables = <_Hit>[];
+    _takeTables(text, tables);
+    // A rich token inside a table must not break its Markdown row apart.
+    matches.removeWhere(
+      (hit) =>
+          tables.any((table) => hit.start < table.end && hit.end > table.start),
+    );
   }
 
   if (matches.isEmpty) return [ProsePiece(text)];
@@ -809,6 +794,39 @@ void _alerts(String text, List<_Hit> into) {
   }
 }
 
+void _takeTables(String text, List<_Hit> matches) {
+  final lines = text.split('\n');
+  var offset = 0;
+  var row = 0;
+  while (row < lines.length) {
+    final lineStart = offset;
+    if (lines[row].contains('|') &&
+        row + 1 < lines.length &&
+        _separator(lines[row + 1]) &&
+        _cells(lines[row]).length == _cells(lines[row + 1]).length) {
+      final headers = _cells(lines[row]);
+      final rows = <List<String>>[];
+      var end = offset + lines[row].length + 1 + lines[row + 1].length;
+      var next = row + 2;
+      while (next < lines.length && lines[next].contains('|')) {
+        rows.add(_cells(lines[next]));
+        end += 1 + lines[next].length;
+        next++;
+      }
+      if (end <= text.length) {
+        matches.add(_Hit(lineStart, end, TablePiece(headers, rows)));
+      }
+      row = next;
+      offset = end + 1;
+      continue;
+    }
+    // Provider links (YouTube, TikTok, Maps…) stay ordinary Markdown links:
+    // Ares embeds no third-party player, so there is nothing to consent to.
+    offset += lines[row].length + 1;
+    row++;
+  }
+}
+
 class _Hit {
   const _Hit(this.start, this.end, this.value);
 
@@ -818,6 +836,7 @@ class _Hit {
 }
 
 final _prosePieces = ContentMemo<List<TranscriptPiece>>(64);
+final _proseWithMarkdownTables = ContentMemo<List<TranscriptPiece>>(64);
 final _tablePieces = ContentMemo<List<TranscriptPiece>>(16);
 
 /// Document previews opt into table layout without executing chat directives.
@@ -830,7 +849,12 @@ List<TranscriptPiece> splitTableProse(String text) => _tablePieces.lookup(
 
 /// Splits reply prose into Markdown and rich pieces. Memoised by text, so
 /// every unchanged paragraph of a streaming reply skips the scan.
-List<TranscriptPiece> splitRichProse(String text) => _prosePieces.lookup(
+List<TranscriptPiece> splitRichProse(
+  String text, {
+  bool extractTables = true,
+}) => (extractTables ? _prosePieces : _proseWithMarkdownTables).lookup(
   text,
-  () => List<TranscriptPiece>.unmodifiable(_piecesFromProse(text)),
+  () => List<TranscriptPiece>.unmodifiable(
+    _piecesFromProse(text, extractTables: extractTables),
+  ),
 );
