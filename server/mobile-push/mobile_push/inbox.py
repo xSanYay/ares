@@ -31,11 +31,14 @@ class Inbox:
 
     def put(self, event, policy):
         now = int(time.time())
+        expires_at = event.get("expires_at", now + policy.ttl)
+        if expires_at <= now:
+            return
         with self.connection() as db:
             db.execute("DELETE FROM inbox WHERE expires_at<=?", (now,))
             db.execute(
                 "INSERT OR IGNORE INTO inbox(dedup,payload,expires_at) VALUES(?,?,?)",
-                (event["dedup"], json.dumps(event), now + policy.ttl),
+                (event["dedup"], json.dumps(event), expires_at),
             )
             db.execute(
                 "DELETE FROM inbox WHERE id NOT IN (SELECT id FROM inbox ORDER BY id DESC LIMIT ?)",

@@ -16,6 +16,7 @@ from .store import Store
 from .transport import Sender
 
 logger = logging.getLogger(__name__)
+CRON_RESULT_TTL = 24 * 60 * 60
 
 
 class Runtime:
@@ -26,11 +27,12 @@ class Runtime:
         self.sender = sender or Sender()
         self.stopping = threading.Event()
         self.thread = None
-        self._cron_cursor = (time.time(), "")
+        self._cron_cursor = None
 
     def initialise(self):
         self.store = Store(self.profile.database)
         self.inbox = Inbox(self.profile.directory / "inbox.sqlite3")
+        self._cron_cursor = self.store.cron_cursor()
 
     def start(self):
         context = contextvars.copy_context()
@@ -65,11 +67,14 @@ class Runtime:
             from gateway.response_filters import is_autonomous_silence_response
         except ImportError:
             return
+        assert self.store is not None and self._cron_cursor is not None
         if not self.profile.policy().enabled:
-            self._cron_cursor = (time.time(), "")
+            self._cron_cursor = (self.store.clock(), "")
+            self.store.advance_cron_cursor(self._cron_cursor)
             return
+        earliest = (self.store.now() - CRON_RESULT_TTL, "")
         for ended_at, session_id, response in self.profile.completed_cron_sessions(
-            self._cron_cursor
+            max(self._cron_cursor, earliest)
         ):
             if self.stopping.is_set():
                 return
@@ -83,11 +88,15 @@ class Runtime:
                     {
                         "kind": "turn_done",
                         "session_id": session_id,
+                        "expires_at": int(ended_at) + CRON_RESULT_TTL,
                         "dedup": json.dumps(["cron_complete", session_id, ended_at]),
                     }
                 ):
                     return
-            self._cron_cursor = (ended_at, session_id)
+            # Record first; a crash before advancing replays the same dedup key.
+            cursor = (ended_at, session_id)
+            self.store.advance_cron_cursor(cursor)
+            self._cron_cursor = cursor
 
     def deliver_one(self):
         assert self.store is not None and self.inbox is not None

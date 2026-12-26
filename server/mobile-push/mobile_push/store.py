@@ -48,6 +48,10 @@ CREATE TABLE IF NOT EXISTS attention (
  session_id TEXT NOT NULL, request_id TEXT NOT NULL, resolved INTEGER NOT NULL,
  expires_at INTEGER NOT NULL, PRIMARY KEY(session_id,request_id)
 );
+CREATE TABLE IF NOT EXISTS cron_scan (
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), ended_at REAL NOT NULL,
+ session_id TEXT NOT NULL
+);
 """
 
 
@@ -113,6 +117,22 @@ class Store:
 
     def now(self):
         return int(self.clock())
+
+    def cron_cursor(self):
+        with self.transaction() as db:
+            db.execute("INSERT OR IGNORE INTO cron_scan VALUES(1,?,?)", (self.clock(), ""))
+            row = db.execute(
+                "SELECT ended_at,session_id FROM cron_scan WHERE singleton=1"
+            ).fetchone()
+            return tuple(row)
+
+    def advance_cron_cursor(self, cursor):
+        with self.transaction() as db:
+            db.execute(
+                "UPDATE cron_scan SET ended_at=?,session_id=? "
+                "WHERE singleton=1 AND (ended_at,session_id)<(?,?)",
+                (*cursor, *cursor),
+            )
 
     @staticmethod
     def owner(row, principal):

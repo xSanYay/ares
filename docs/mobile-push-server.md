@@ -461,10 +461,12 @@ receipt or that a user has read/reconciled anything.
   `task_id`, model, platform and text are not copied into hints or routing records.
 - Every 10 seconds, the worker reads newly finalized agent cron sessions in its
   profile and emits a `turn_done` hint for completed runs with a reply. The
-  existing **Turn completed** preference and session access policy apply.
-  Silent runs, runs without a stored agent session, and results that finished
-  before the worker started stay out of push. The phone can still fetch cron
-  history when it opens.
+  existing **Turn completed** preference and session access policy apply. Cron
+  hints expire 24 hours after the run completes, allowing delivery after an
+  overnight disconnect. The worker saves its scan position and resumes there
+  after a restart. It starts from the installation time on first setup. Only
+  runs with a stored agent session and a visible reply generate a hint. The
+  phone can still fetch cron history when it opens.
 - `on_human_input_request`/`on_human_input_resolved` observe `approval`, `clarify` and
   `sudo` waits. Only durable session identity and observer request ID are retained.
   No `pre_approval_request` command payload is consumed. Resolved-first order is
